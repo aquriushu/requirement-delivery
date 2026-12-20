@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
+choice=$(osascript <<'EOF' || true
+button returned of (display dialog "要启动还是停止需求交付？" buttons {"停止", "取消", "启动"} default button "启动" with title "需求交付")
+EOF
+)
+case "$choice" in
+  启动)
+    osascript -e 'display notification "正在启动，随后会打开浏览器" with title "需求交付"' || true
+    sh "$ROOT/scripts/service.sh" start
+    ;;
+  停止)
+    sh "$ROOT/scripts/service.sh" stop
+    osascript -e 'display notification "已停止" with title "需求交付"' || true
+    ;;
+esac

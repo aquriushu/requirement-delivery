@@ -1,0 +1,1671 @@
+import { FormEvent, useEffect, useRef, useState } from "react";
+
+type Requirement = { id: number; title: string; status: string };
+type RequirementDetail = {
+  id: number;
+  projectId?: number;
+  projectName: string;
+  title: string;
+  status: string;
+  prd: string;
+  goal: string;
+  reconState: string;
+  reconDraft: string;
+  reconError: string;
+  clarifyState: string;
+  clarifyError: string;
+  decisionMode: string;
+  developError: string;
+  verifyError: string;
+  deliveryError: string;
+  steps: string[];
+};
+
+type QuestionItem = {
+  id: number;
+  seq: number;
+  title: string;
+  question: string;
+  why: string;
+  recommendation: string | null;
+  answer: string | null;
+  authority: string;
+  status: string;
+};
+
+type ReviewItem = {
+  id: number;
+  result: string;
+  note: string;
+  createdAt: string;
+};
+
+type EvidenceItem = {
+  id: number;
+  kind: string;
+  title: string;
+  result: string;
+  detail: string;
+  createdAt: string;
+};
+
+type DecisionItem = {
+  id: number;
+  title: string;
+  decision: string;
+  reason: string;
+  authority: string;
+  source: string | null;
+};
+
+type DecisionModeOption = { id: string; label: string; rule: string };
+type Project = { id: number; name: string; path: string; requirements: Requirement[] };
+type Theme = "light" | "dark";
+
+const THEME_STORAGE_KEY = "rdw-theme";
+
+function getInitialTheme(): Theme {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === "light" || saved === "dark") {
+      return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
+    return "dark";
+  }
+  return "light";
+}
+
+function getFolderName(pathText: string): string {
+  const parts = pathText.split(/[/\\]/).filter(Boolean);
+  return parts[parts.length - 1] ?? pathText;
+}
+
+function getStatusTone(status: string): string {
+  if (status === "立项") return "init";
+  if (status === "澄清" || status === "澄清中") return "clarify";
+  if (status === "完成") return "done";
+  return "discover";
+}
+
+async function readError(response: Response): Promise<string> {
+  try {
+    const body = (await response.json()) as { message?: string };
+    return body.message ?? "请求失败";
+  } catch {
+    return "请求失败";
+  }
+}
+
+export function App() {
+  const [theme, setTheme] = useState<Theme>(getInitialTheme);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [collapsedIds, setCollapsedIds] = useState<Record<number, boolean>>({});
+  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null);
+  const [selectedReqId, setSelectedReqId] = useState<number | null>(null);
+  const [detail, setDetail] = useState<RequirementDetail | null>(null);
+  const [error, setError] = useState("");
+  const [toast, setToast] = useState("");
+  const toastTimerRef = useRef<number | null>(null);
+
+  // Open Project modal state
+  const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [projectName, setProjectName] = useState("");
+  const [projectPath, setProjectPath] = useState("");
+  const [projectModalError, setProjectModalError] = useState("");
+  const [projectSubmitting, setProjectSubmitting] = useState(false);
+
+  // Create Requirement modal state
+  const [reqModalOpen, setReqModalOpen] = useState(false);
+  const [reqProjectId, setReqProjectId] = useState<number | "">("");
+  const [reqTitle, setReqTitle] = useState("");
+  const [reqMode, setReqMode] = useState<"prd" | "goal">("prd");
+  const [reqPrd, setReqPrd] = useState("");
+  const [reqGoal, setReqGoal] = useState("");
+  const [reqModalError, setReqModalError] = useState("");
+  const [reqSubmitting, setReqSubmitting] = useState(false);
+  const [reconRunning, setReconRunning] = useState(false);
+  const [clarifyRunning, setClarifyRunning] = useState(false);
+  const [questions, setQuestions] = useState<QuestionItem[]>([]);
+  const [decisions, setDecisions] = useState<DecisionItem[]>([]);
+  const [answerDrafts, setAnswerDrafts] = useState<Record<number, string>>({});
+  const [modes, setModes] = useState<DecisionModeOption[]>([]);
+  const [activeTab, setActiveTab] = useState<"doc" | "questions" | "decisions" | "spec" | "plan" | "review" | "evidence">("doc");
+  const [spec, setSpec] = useState<{ content: string; revision: number } | null>(null);
+  const [specRunning, setSpecRunning] = useState(false);
+  const [plan, setPlan] = useState<{ content: string; revision: number } | null>(null);
+  const [planRunning, setPlanRunning] = useState(false);
+  const [reviews, setReviews] = useState<ReviewItem[]>([]);
+  const [reviewNote, setReviewNote] = useState("");
+  const [reviewRunning, setReviewRunning] = useState(false);
+  const [developRunning, setDevelopRunning] = useState(false);
+  const [verifyRunning, setVerifyRunning] = useState(false);
+  const [deliveryRunning, setDeliveryRunning] = useState(false);
+  const [evidences, setEvidences] = useState<EvidenceItem[]>([]);
+  const [evidenceTitle, setEvidenceTitle] = useState("");
+  const [evidenceResult, setEvidenceResult] = useState<"pass" | "fail" | "manual">("pass");
+  const [evidenceDetail, setEvidenceDetail] = useState("");
+  const [deliveryNote, setDeliveryNote] = useState("");
+
+  function showToast(message: string) {
+    setToast(message);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast("");
+    }, 2400);
+  }
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setProjectModalOpen(false);
+        setReqModalOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  async function fetchBoard(): Promise<Project[]> {
+    const response = await fetch("/api/board");
+    if (!response.ok) {
+      throw new Error(await readError(response));
+    }
+    const data = (await response.json()) as Project[];
+    setProjects(data);
+    return data;
+  }
+
+  async function openRequirement(id: number, projId?: number) {
+    setError("");
+    setSelectedReqId(id);
+    if (projId !== undefined) {
+      setSelectedProjectId(projId);
+    }
+    const response = await fetch(`/api/requirements/${id}`);
+    if (!response.ok) {
+      setError(await readError(response));
+      return;
+    }
+    setDetail((await response.json()) as RequirementDetail);
+    await loadQuestions(id);
+    await loadSpec(id);
+    await loadPlan(id);
+    await loadReviews(id);
+    await loadEvidences(id);
+  }
+
+  async function loadSpec(id: number) {
+    const response = await fetch(`/api/requirements/${id}/documents/spec`);
+    if (!response.ok) return;
+    const data = (await response.json()) as {
+      document: { content: string; revision: number } | null;
+    };
+    setSpec(data.document);
+  }
+
+  async function runSpec(id: number, projId?: number) {
+    setError("");
+    setSpecRunning(true);
+    try {
+      const response = await fetch(`/api/requirements/${id}/spec`, { method: "POST" });
+      if (!response.ok) {
+        setError(await readError(response));
+        return;
+      }
+      await openRequirement(id, projId);
+      await fetchBoard();
+      setActiveTab("spec");
+      showToast("规格已生成");
+    } catch {
+      setError("网络错误，生成规格失败。");
+    } finally {
+      setSpecRunning(false);
+    }
+  }
+
+  async function loadPlan(id: number) {
+    const response = await fetch(`/api/requirements/${id}/documents/plan`);
+    if (!response.ok) return;
+    const data = (await response.json()) as {
+      document: { content: string; revision: number } | null;
+    };
+    setPlan(data.document);
+  }
+
+  async function runPlan(id: number, projId?: number) {
+    setError("");
+    setPlanRunning(true);
+    try {
+      const response = await fetch(`/api/requirements/${id}/plan`, { method: "POST" });
+      if (!response.ok) {
+        setError(await readError(response));
+        return;
+      }
+      await openRequirement(id, projId);
+      await fetchBoard();
+      setActiveTab("plan");
+      showToast("方案已生成");
+    } catch {
+      setError("网络错误，生成方案失败。");
+    } finally {
+      setPlanRunning(false);
+    }
+  }
+
+  async function loadReviews(id: number) {
+    const response = await fetch(`/api/requirements/${id}/reviews`);
+    if (!response.ok) return;
+    const data = (await response.json()) as { reviews: ReviewItem[] };
+    setReviews(data.reviews);
+  }
+
+  async function submitReview(id: number, result: "pass" | "reject_spec" | "reject_plan", projId?: number) {
+    setError("");
+    setReviewRunning(true);
+    try {
+      const response = await fetch(`/api/requirements/${id}/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ result, note: reviewNote }),
+      });
+      if (!response.ok) {
+        setError(await readError(response));
+        return;
+      }
+      setReviewNote("");
+      await openRequirement(id, projId);
+      await fetchBoard();
+      showToast(result === "pass" ? "检查通过，还没开始改代码" : "已打回");
+    } catch {
+      setError("网络错误，检查没有提交。");
+    } finally {
+      setReviewRunning(false);
+    }
+  }
+
+  async function runDevelop(id: number, projId?: number) {
+    setError("");
+    setDevelopRunning(true);
+    try {
+      const response = await fetch(`/api/requirements/${id}/develop`, { method: "POST" });
+      if (!response.ok) {
+        setError(await readError(response));
+        return;
+      }
+      await openRequirement(id, projId);
+      await fetchBoard();
+      showToast("开发改在工作目录里，还没提交");
+    } catch {
+      setError("网络错误，开发失败。");
+    } finally {
+      setDevelopRunning(false);
+    }
+  }
+
+  async function runVerify(id: number, projId?: number) {
+    setError("");
+    setVerifyRunning(true);
+    try {
+      const response = await fetch(`/api/requirements/${id}/verify`, { method: "POST" });
+      if (!response.ok) {
+        setError(await readError(response));
+        await openRequirement(id, projId);
+        return;
+      }
+      await openRequirement(id, projId);
+      await fetchBoard();
+      showToast("本地验证通过。还没推送");
+    } catch {
+      setError("网络错误，本地验证失败。");
+    } finally {
+      setVerifyRunning(false);
+    }
+  }
+
+  async function loadEvidences(id: number) {
+    const response = await fetch(`/api/requirements/${id}/evidences`);
+    if (!response.ok) return;
+    const data = (await response.json()) as { evidences: EvidenceItem[] };
+    setEvidences(data.evidences);
+  }
+
+  async function runDeliveryAction(
+    id: number,
+    path: string,
+    body: Record<string, unknown> | null,
+    toastMessage: string,
+    projId?: number,
+  ) {
+    setError("");
+    setDeliveryRunning(true);
+    try {
+      const response = await fetch(`/api/requirements/${id}/${path}`, {
+        method: "POST",
+        headers: body ? { "Content-Type": "application/json" } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      if (!response.ok) {
+        setError(await readError(response));
+        await openRequirement(id, projId);
+        return;
+      }
+      setDeliveryNote("");
+      await openRequirement(id, projId);
+      await fetchBoard();
+      showToast(toastMessage);
+    } catch {
+      setError("网络错误，操作失败。");
+    } finally {
+      setDeliveryRunning(false);
+    }
+  }
+
+  async function submitEvidence(id: number, projId?: number) {
+    if (!evidenceTitle.trim()) {
+      setError("请填写验收项标题");
+      return;
+    }
+    await runDeliveryAction(
+      id,
+      "evidences",
+      { title: evidenceTitle, result: evidenceResult, detail: evidenceDetail },
+      "证据已记录",
+      projId,
+    );
+    setEvidenceTitle("");
+    setEvidenceDetail("");
+  }
+
+  async function loadQuestions(id: number) {
+    const response = await fetch(`/api/requirements/${id}/questions`);
+    if (!response.ok) return;
+    const data = (await response.json()) as { questions: QuestionItem[]; decisions: DecisionItem[] };
+    setQuestions(data.questions);
+    setDecisions(data.decisions);
+    setAnswerDrafts((prev) => {
+      const next = { ...prev };
+      for (const item of data.questions) {
+        if (next[item.id] === undefined) next[item.id] = item.answer ?? item.recommendation ?? "";
+      }
+      return next;
+    });
+  }
+
+  async function runClarify(id: number, projId?: number) {
+    setError("");
+    setClarifyRunning(true);
+    try {
+      const response = await fetch(`/api/requirements/${id}/clarify`, { method: "POST" });
+      if (!response.ok) {
+        setError(await readError(response));
+        return;
+      }
+      await openRequirement(id, projId);
+      await fetchBoard();
+      setActiveTab("questions");
+      showToast("澄清完成，请回答问题");
+    } catch {
+      setError("网络错误，澄清失败。");
+    } finally {
+      setClarifyRunning(false);
+    }
+  }
+
+  async function submitAnswer(questionId: number) {
+    const answer = (answerDrafts[questionId] ?? "").trim();
+    if (!answer) return;
+    const response = await fetch(`/api/questions/${questionId}/answer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ answer }),
+    });
+    if (!response.ok) {
+      setError(await readError(response));
+      return;
+    }
+    if (detail) await loadQuestions(detail.id);
+    showToast("已记录回答");
+  }
+
+  async function changeDecisionMode(requirementId: number, mode: string) {
+    const response = await fetch(`/api/requirements/${requirementId}/decision-mode`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode }),
+    });
+    if (!response.ok) {
+      setError(await readError(response));
+      return;
+    }
+    setDetail((prev) => (prev ? { ...prev, decisionMode: mode } : prev));
+  }
+
+  async function runRecon(id: number, projId?: number) {
+    setError("");
+    setReconRunning(true);
+    try {
+      const response = await fetch(`/api/requirements/${id}/recon`, { method: "POST" });
+      if (!response.ok) {
+        setError(await readError(response));
+        return;
+      }
+      await openRequirement(id, projId);
+      await fetchBoard();
+      showToast("摸底完成，已生成 PRD 草稿");
+    } catch {
+      setError("网络错误，摸底失败。");
+    } finally {
+      setReconRunning(false);
+    }
+  }
+
+  useEffect(() => {
+    fetch("/api/decision-modes")
+      .then(async (response) => {
+        if (response.ok) setModes((await response.json()) as DecisionModeOption[]);
+      })
+      .catch(() => undefined);
+
+    fetchBoard()
+      .then((data) => {
+        for (const project of data) {
+          if (project.requirements.length > 0) {
+            void openRequirement(project.requirements[0].id, project.id);
+            return;
+          }
+        }
+        if (data.length > 0) {
+          setSelectedProjectId(data[0].id);
+        }
+      })
+      .catch((reason: Error) => setError(reason.message));
+  }, []);
+
+  function openProjectModal() {
+    setError("");
+    setProjectModalError("");
+    setProjectName("");
+    setProjectPath("");
+    setProjectModalOpen(true);
+  }
+
+  async function pickLocalFolder() {
+    setProjectModalError("");
+    const response = await fetch("/api/projects/pick", { method: "POST" });
+    if (!response.ok) {
+      setProjectModalError(await readError(response));
+      return;
+    }
+    const body = (await response.json()) as { path: string };
+    setProjectPath(body.path);
+    if (!projectName.trim()) {
+      setProjectName(getFolderName(body.path));
+    }
+  }
+
+  async function handleAddProject(event: FormEvent) {
+    event.preventDefault();
+    setProjectModalError("");
+    const targetPath = projectPath.trim();
+    const targetName = projectName.trim() || getFolderName(targetPath);
+
+    if (!targetPath) {
+      setProjectModalError("请输入或选择本地目录路径。");
+      return;
+    }
+    if (!targetName) {
+      setProjectModalError("请输入项目名称。");
+      return;
+    }
+
+    setProjectSubmitting(true);
+    try {
+      const response = await fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: targetName, path: targetPath })
+      });
+      if (!response.ok) {
+        setProjectModalError(await readError(response));
+        return;
+      }
+      const created = (await response.json()) as { id: number; name: string; path: string };
+      await fetchBoard();
+      setProjectModalOpen(false);
+      setSelectedProjectId(created.id);
+      setSelectedReqId(null);
+      setDetail(null);
+      showToast(`已打开项目「${created.name}」`);
+    } catch {
+      setProjectModalError("网络错误，打开项目失败。");
+    } finally {
+      setProjectSubmitting(false);
+    }
+  }
+
+  async function handleDeleteProject(project: Project) {
+    if (!window.confirm(`确定从工作区移除项目「${project.name}」吗？（不会删除本地文件）`)) {
+      return;
+    }
+    setError("");
+    const response = await fetch(`/api/projects/${project.id}`, { method: "DELETE" });
+    if (!response.ok) {
+      setError(await readError(response));
+      return;
+    }
+    const nextProjects = await fetchBoard();
+    const stillHasSelectedReq =
+      selectedReqId !== null &&
+      nextProjects.some((p) => p.requirements.some((r) => r.id === selectedReqId));
+
+    if (!stillHasSelectedReq) {
+      setSelectedReqId(null);
+      setDetail(null);
+      if (selectedProjectId === project.id) {
+        setSelectedProjectId(nextProjects[0]?.id ?? null);
+      }
+    }
+    showToast(`已移除项目「${project.name}」`);
+  }
+
+  function openReqModal(targetProjectId?: number) {
+    setError("");
+    setReqModalError("");
+    setReqTitle("");
+    setReqMode("prd");
+    setReqPrd("");
+    setReqGoal("");
+    const fallbackId = targetProjectId ?? selectedProjectId ?? projects[0]?.id ?? "";
+    setReqProjectId(fallbackId);
+    setReqModalOpen(true);
+  }
+
+  async function handleAddRequirement(event: FormEvent) {
+    event.preventDefault();
+    setReqModalError("");
+    if (reqProjectId === "") {
+      setReqModalError("请选择所属项目。");
+      return;
+    }
+    if (!reqTitle.trim()) {
+      setReqModalError("请输入需求标题。");
+      return;
+    }
+    if (reqMode === "prd" && !reqPrd.trim()) {
+      setReqModalError("请输入 PRD 内容。");
+      return;
+    }
+    if (reqMode === "goal" && !reqGoal.trim()) {
+      setReqModalError("请填写一句话目标。");
+      return;
+    }
+
+    setReqSubmitting(true);
+    try {
+      const response = await fetch("/api/requirements", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectId: reqProjectId,
+          title: reqTitle.trim(),
+          prd: reqMode === "prd" ? reqPrd.trim() : "",
+          goal: reqMode === "goal" ? reqGoal.trim() : ""
+        })
+      });
+      if (!response.ok) {
+        setReqModalError(await readError(response));
+        return;
+      }
+      const created = (await response.json()) as { id: number; title: string; status: string };
+      await fetchBoard();
+      setCollapsedIds((prev) => ({ ...prev, [reqProjectId]: false }));
+      setReqModalOpen(false);
+      await openRequirement(created.id, Number(reqProjectId));
+      showToast(`已创建需求「${created.title}」`);
+    } catch {
+      setReqModalError("网络错误，创建需求失败。");
+    } finally {
+      setReqSubmitting(false);
+    }
+  }
+
+  function toggleProjectCollapse(id: number) {
+    setCollapsedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  }
+
+  function selectProjectOverview(id: number) {
+    setSelectedProjectId(id);
+    setSelectedReqId(null);
+    setDetail(null);
+  }
+
+  const selectedProject = projects.find((p) => p.id === selectedProjectId) ?? null;
+  const detailProject = detail
+    ? projects.find((p) => (detail.projectId ? p.id === detail.projectId : p.name === detail.projectName)) ?? null
+    : null;
+
+  const currentStepIndex = detail ? detail.steps.indexOf(detail.status) : -1;
+  const pendingCount = questions.filter((item) => item.status !== "answered").length;
+
+  return (
+    <div className="rdw-shell">
+      <header className="rdw-header">
+        <div className="rdw-brand">
+          <span className="rdw-brand-icon" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="2" y="2.5" width="12" height="11" rx="2" />
+              <line x1="6" y1="2.5" x2="6" y2="13.5" />
+            </svg>
+          </span>
+          <span>需求交付</span>
+        </div>
+
+        <div className="rdw-header-actions">
+          <div className="rdw-theme-switch" role="group" aria-label="界面主题">
+            <button
+              type="button"
+              className="rdw-theme-btn"
+              aria-pressed={theme === "light"}
+              onClick={() => setTheme("light")}
+            >
+              浅色
+            </button>
+            <button
+              type="button"
+              className="rdw-theme-btn"
+              aria-pressed={theme === "dark"}
+              onClick={() => setTheme("dark")}
+            >
+              深色
+            </button>
+          </div>
+
+          <button type="button" className="rdw-btn-primary" onClick={openProjectModal}>
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <line x1="8" y1="3" x2="8" y2="13" />
+              <line x1="3" y1="8" x2="13" y2="8" />
+            </svg>
+            <span>打开项目</span>
+          </button>
+        </div>
+      </header>
+
+      {error ? (
+        <div className="rdw-error-banner" role="alert">
+          <span>{error}</span>
+          <button type="button" className="rdw-error-close" onClick={() => setError("")} aria-label="关闭错误提示">
+            ✕
+          </button>
+        </div>
+      ) : null}
+
+      <div className="rdw-body">
+        <aside className="rdw-sidebar" aria-label="工作区项目与需求树">
+          <div className="rdw-sidebar-head">
+            <span>工作区</span>
+          </div>
+
+          <div className="rdw-tree" role="tree" aria-label="项目列表">
+            {projects.length === 0 ? (
+              <div className="rdw-empty-tree">
+                工作区暂无项目，请点击右上角「+ 打开项目」添加本地代码目录。
+              </div>
+            ) : (
+              projects.map((project) => {
+                const expanded = !collapsedIds[project.id];
+                const isProjectActive = selectedReqId === null && selectedProjectId === project.id;
+
+                return (
+                  <div
+                    key={project.id}
+                    className="rdw-project-group"
+                    role="treeitem"
+                    aria-expanded={expanded}
+                  >
+                    <div className={`rdw-project-row${isProjectActive ? " is-active" : ""}`}>
+                      <button
+                        type="button"
+                        className="rdw-chevron-btn"
+                        aria-expanded={expanded}
+                        aria-label={expanded ? `折叠 ${project.name}` : `展开 ${project.name}`}
+                        onClick={() => toggleProjectCollapse(project.id)}
+                      >
+                        <span className="rdw-chevron">
+                          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M4.5 6.5 L8 10 L11.5 6.5" />
+                          </svg>
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="rdw-project-select"
+                        onClick={() => selectProjectOverview(project.id)}
+                      >
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M2 4.5 C2 3.7 2.7 3 3.5 3 H6.5 L8 4.5 H12.5 C13.3 4.5 14 5.2 14 6 V11.5 C14 12.3 13.3 13 12.5 13 H3.5 C2.7 13 2 12.3 2 11.5 Z" />
+                        </svg>
+                        <span className="rdw-project-name" title={project.name}>
+                          {project.name}
+                        </span>
+                      </button>
+
+                      <div className="rdw-row-actions">
+                        <button
+                          type="button"
+                          className="rdw-icon-btn"
+                          title="新建需求"
+                          aria-label={`在 ${project.name} 下新建需求`}
+                          onClick={() => openReqModal(project.id)}
+                        >
+                          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                            <path d="M8 3.5 V12.5" />
+                            <path d="M3.5 8 H12.5" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          className="rdw-icon-btn rdw-remove-btn"
+                          title="移除"
+                          aria-label={`移除 ${project.name}`}
+                          onClick={() => void handleDeleteProject(project)}
+                        >
+                          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                            <path d="M4.5 4.5 L11.5 11.5" />
+                            <path d="M11.5 4.5 L4.5 11.5" />
+                          </svg>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="rdw-project-path" title={project.path}>
+                      {project.path}
+                    </div>
+
+                    {expanded ? (
+                      <div className="rdw-req-list" role="group">
+                        {project.requirements.length === 0 ? (
+                          <div className="rdw-project-path">暂无需求，点击右侧 + 新建</div>
+                        ) : (
+                          project.requirements.map((req) => (
+                            <button
+                              key={req.id}
+                              type="button"
+                              className="rdw-req-item"
+                              role="treeitem"
+                              aria-current={selectedReqId === req.id ? "true" : undefined}
+                              onClick={() => void openRequirement(req.id, project.id)}
+                            >
+                              <span className="rdw-req-title" title={req.title}>
+                                {req.title}
+                              </span>
+                              <span className={`rdw-badge rdw-badge-${getStatusTone(req.status)}`}>
+                                {req.status}
+                              </span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </aside>
+
+        <main className="rdw-main" aria-label="主工作面板">
+          {detail ? (
+            <div className="rdw-main-content">
+              <div className="rdw-main-head">
+                <div className="rdw-breadcrumb">
+                  <span>{detail.projectName}</span>
+                  {detailProject ? (
+                    <>
+                      <span aria-hidden="true">/</span>
+                      <span className="rdw-breadcrumb-path">{detailProject.path}</span>
+                    </>
+                  ) : null}
+                </div>
+                <div className="rdw-title-row">
+                  <h1 className="rdw-detail-title">{detail.title}</h1>
+                  <span className={`rdw-badge rdw-badge-${getStatusTone(detail.status)}`}>
+                    {detail.status}
+                  </span>
+                </div>
+              </div>
+
+              <nav className="rdw-stepper" aria-label="需求交付阶段进度">
+                {detail.steps.map((step, index) => {
+                  const isDone = currentStepIndex > -1 && index < currentStepIndex;
+                  const isCurrent = index === currentStepIndex;
+                  return (
+                    <span key={step} style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                      <span
+                        className={`rdw-step${isDone ? " rdw-step-done" : ""}${isCurrent ? " rdw-step-current" : ""}`}
+                        aria-current={isCurrent ? "step" : undefined}
+                      >
+                        {step}
+                      </span>
+                      {index < detail.steps.length - 1 ? (
+                        <span className="rdw-step-sep" aria-hidden="true">→</span>
+                      ) : null}
+                    </span>
+                  );
+                })}
+              </nav>
+
+              <div className="rdw-tabs" role="tablist" aria-label="需求文档视图">
+                <button
+                  type="button"
+                  className="rdw-tab"
+                  role="tab"
+                  aria-selected={activeTab === "doc"}
+                  onClick={() => setActiveTab("doc")}
+                >
+                  {detail.prd ? "PRD" : "目标"}
+                </button>
+                <button
+                  type="button"
+                  className="rdw-tab"
+                  role="tab"
+                  aria-selected={activeTab === "questions"}
+                  onClick={() => setActiveTab("questions")}
+                >
+                  问答{pendingCount > 0 ? ` (${pendingCount})` : ""}
+                </button>
+                <button
+                  type="button"
+                  className="rdw-tab"
+                  role="tab"
+                  aria-selected={activeTab === "decisions"}
+                  onClick={() => setActiveTab("decisions")}
+                >
+                  自决{decisions.length > 0 ? ` (${decisions.length})` : ""}
+                </button>
+                <button
+                  type="button"
+                  className="rdw-tab"
+                  role="tab"
+                  aria-selected={activeTab === "spec"}
+                  onClick={() => setActiveTab("spec")}
+                >
+                  规格{spec ? ` v${spec.revision}` : ""}
+                </button>
+                <button
+                  type="button"
+                  className="rdw-tab"
+                  role="tab"
+                  aria-selected={activeTab === "plan"}
+                  onClick={() => setActiveTab("plan")}
+                >
+                  方案{plan ? ` v${plan.revision}` : ""}
+                </button>
+                <button
+                  type="button"
+                  className="rdw-tab"
+                  role="tab"
+                  aria-selected={activeTab === "review"}
+                  onClick={() => setActiveTab("review")}
+                >
+                  检查
+                </button>
+                <button
+                  type="button"
+                  className="rdw-tab"
+                  role="tab"
+                  aria-selected={activeTab === "evidence"}
+                  onClick={() => setActiveTab("evidence")}
+                >
+                  证据{evidences.length > 0 ? ` (${evidences.length})` : ""}
+                </button>
+              </div>
+
+              <div className="rdw-doc-actions">
+                <button
+                  type="button"
+                  className="rdw-btn-primary"
+                  disabled={reconRunning || detail.reconState === "running"}
+                  onClick={() => void runRecon(detail.id, detail.projectId)}
+                >
+                  {reconRunning || detail.reconState === "running"
+                    ? "摸底中..."
+                    : detail.reconDraft
+                      ? "重新摸底"
+                      : "开始摸底"}
+                </button>
+                <button
+                  type="button"
+                  className="rdw-btn-secondary"
+                  disabled={clarifyRunning || detail.clarifyState === "running" || !detail.reconDraft}
+                  onClick={() => void runClarify(detail.id, detail.projectId)}
+                >
+                  {clarifyRunning || detail.clarifyState === "running"
+                    ? "澄清中..."
+                    : questions.length > 0
+                      ? "重新澄清"
+                      : "开始澄清"}
+                </button>
+                <button
+                  type="button"
+                  className="rdw-btn-secondary"
+                  disabled={specRunning || pendingCount > 0}
+                  title={pendingCount > 0 ? "还有未回答的问题" : undefined}
+                  onClick={() => void runSpec(detail.id, detail.projectId)}
+                >
+                  {specRunning ? "生成中..." : spec ? "重新生成规格" : "生成规格"}
+                </button>
+                <button
+                  type="button"
+                  className="rdw-btn-secondary"
+                  disabled={planRunning || specRunning || !spec}
+                  title={spec ? undefined : "先生成规格"}
+                  onClick={() => void runPlan(detail.id, detail.projectId)}
+                >
+                  {planRunning ? "生成中..." : plan ? "重新生成方案" : "生成方案"}
+                </button>
+                <button
+                  type="button"
+                  className="rdw-btn-secondary"
+                  disabled={developRunning || detail.status !== "开发" || !plan}
+                  title={detail.status === "开发" ? "在 .worktrees 里改，不改当前目录" : "先通过检查"}
+                  onClick={() => void runDevelop(detail.id, detail.projectId)}
+                >
+                  {developRunning ? "开发中..." : "开始开发"}
+                </button>
+                <button
+                  type="button"
+                  className="rdw-btn-secondary"
+                  disabled={verifyRunning || detail.status !== "本地验证"}
+                  title={detail.status === "本地验证" ? "在工作目录里跑 workflow.md 里的命令" : "先完成开发"}
+                  onClick={() => void runVerify(detail.id, detail.projectId)}
+                >
+                  {verifyRunning ? "验证中..." : "本地验证"}
+                </button>
+                {pendingCount > 0 ? (
+                  <span className="rdw-hint">还有 {pendingCount} 个问题未回答</span>
+                ) : null}
+                <label className="rdw-mode-select">
+                  <span>决策强度</span>
+                  <select
+                    value={detail.decisionMode}
+                    onChange={(event) => void changeDecisionMode(detail.id, event.target.value)}
+                  >
+                    {modes.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {detail.reconState === "running" ? (
+                  <span className="rdw-hint">正在读代码生成 PRD 草稿，通常需要 1 分钟。</span>
+                ) : null}
+                {detail.reconState === "failed" && detail.reconError ? (
+                  <span className="rdw-inline-error">摸底失败：{detail.reconError}</span>
+                ) : null}
+                {detail.clarifyState === "failed" && detail.clarifyError ? (
+                  <span className="rdw-inline-error">澄清失败：{detail.clarifyError}</span>
+                ) : null}
+                {detail.developError ? (
+                  <span className="rdw-inline-error">开发失败：{detail.developError}</span>
+                ) : null}
+                {detail.verifyError ? (
+                  <span className="rdw-inline-error">本地验证：{detail.verifyError}</span>
+                ) : null}
+                {detail.deliveryError ? (
+                  <span className="rdw-inline-error">交付提示：{detail.deliveryError}</span>
+                ) : null}
+              </div>
+
+              {activeTab === "spec" ? (
+                <section className="rdw-doc" aria-label="需求规格说明书">
+                  <div className="rdw-doc-section-head">
+                    <span>需求规格说明书{spec ? `（v${spec.revision}）` : ""}</span>
+                    <span className="rdw-hint">只讲业务，不写技术实现</span>
+                  </div>
+                  {spec ? (
+                    <pre className="rdw-prd-content">{spec.content}</pre>
+                  ) : (
+                    <div className="rdw-hint">
+                      还没有规格。答完澄清问题后点「生成规格」。
+                    </div>
+                  )}
+                </section>
+              ) : activeTab === "plan" ? (
+                <section className="rdw-doc" aria-label="技术方案">
+                  <div className="rdw-doc-section-head">
+                    <span>技术方案{plan ? `（v${plan.revision}）` : ""}</span>
+                    <span className="rdw-hint">只写怎么实现，不重写规格</span>
+                  </div>
+                  {plan ? (
+                    <pre className="rdw-prd-content">{plan.content}</pre>
+                  ) : (
+                    <div className="rdw-hint">还没有方案。规格生成后点「生成方案」。</div>
+                  )}
+                </section>
+              ) : activeTab === "review" ? (
+                <section className="rdw-doc" aria-label="检查规格和方案">
+                  <div className="rdw-doc-section-head">
+                    <span>检查</span>
+                    <span className="rdw-hint">看完再决定。通过之后才进入开发，现在不会改代码。</span>
+                  </div>
+                  {!spec || !plan ? (
+                    <div className="rdw-hint">先生成规格和方案，才能检查。</div>
+                  ) : (
+                    <>
+                      <div className="rdw-doc-section-head">
+                        <span>规格 v{spec.revision}</span>
+                      </div>
+                      <pre className="rdw-prd-content">{spec.content}</pre>
+                      <div className="rdw-doc-section-head">
+                        <span>方案 v{plan.revision}</span>
+                      </div>
+                      <pre className="rdw-prd-content">{plan.content}</pre>
+                      <label className="rdw-qmeta">
+                        <span className="rdw-qmeta-label">备注</span>
+                        <textarea
+                          className="rdw-textarea"
+                          value={reviewNote}
+                          onChange={(event) => setReviewNote(event.target.value)}
+                          placeholder="打回时写下原因。通过可以不写。"
+                        />
+                      </label>
+                      <div className="rdw-doc-actions">
+                        <button
+                          type="button"
+                          className="rdw-btn-primary"
+                          disabled={reviewRunning}
+                          onClick={() => void submitReview(detail.id, "pass", detail.projectId)}
+                        >
+                          通过检查
+                        </button>
+                        <button
+                          type="button"
+                          className="rdw-btn-secondary"
+                          disabled={reviewRunning}
+                          onClick={() => void submitReview(detail.id, "reject_spec", detail.projectId)}
+                        >
+                          打回规格
+                        </button>
+                        <button
+                          type="button"
+                          className="rdw-btn-secondary"
+                          disabled={reviewRunning}
+                          onClick={() => void submitReview(detail.id, "reject_plan", detail.projectId)}
+                        >
+                          打回方案
+                        </button>
+                      </div>
+                    </>
+                  )}
+                  {reviews.length > 0 ? (
+                    <div className="rdw-qlist">
+                      {reviews.map((item) => (
+                        <article key={item.id} className="rdw-qcard">
+                          <div className="rdw-qhead">
+                            <span className="rdw-qtitle">
+                              {item.result === "pass" ? "通过" : item.result === "reject_spec" ? "打回规格" : "打回方案"}
+                            </span>
+                            <span className="rdw-hint">{item.createdAt}</span>
+                          </div>
+                          {item.note ? <div className="rdw-qbody">{item.note}</div> : null}
+                        </article>
+                      ))}
+                    </div>
+                  ) : null}
+                </section>
+              ) : activeTab === "evidence" ? (
+                <section className="rdw-doc" aria-label="交付与真机验证证据">
+                  <div className="rdw-doc-section-head">
+                    <span>交付与证据</span>
+                    <span className="rdw-hint">推送、合入、部署、真机验证和归档都在这里操作</span>
+                  </div>
+                  <div className="rdw-doc-actions">
+                    <button
+                      type="button"
+                      className="rdw-btn-secondary"
+                      disabled={deliveryRunning || detail.status !== "推送"}
+                      onClick={() => void runDeliveryAction(detail.id, "push", null, "feature 分支已推送", detail.projectId)}
+                    >
+                      推送 feature
+                    </button>
+                    <button
+                      type="button"
+                      className="rdw-btn-secondary"
+                      disabled={deliveryRunning || detail.status !== "等待合入"}
+                      onClick={() => void runDeliveryAction(detail.id, "merge", {}, "已合入验证分支", detail.projectId)}
+                    >
+                      确认合入验证分支
+                    </button>
+                    <button
+                      type="button"
+                      className="rdw-btn-secondary"
+                      disabled={deliveryRunning || detail.status !== "部署"}
+                      onClick={() =>
+                        void runDeliveryAction(detail.id, "deploy", { deployed: true, note: deliveryNote }, "已确认部署，进入真机验证", detail.projectId)
+                      }
+                    >
+                      确认已部署
+                    </button>
+                    <button
+                      type="button"
+                      className="rdw-btn-primary"
+                      disabled={deliveryRunning || detail.status !== "真机验证"}
+                      onClick={() => void runDeliveryAction(detail.id, "complete", null, "需求已完成", detail.projectId)}
+                    >
+                      完成需求
+                    </button>
+                    <button
+                      type="button"
+                      className="rdw-btn-secondary"
+                      disabled={deliveryRunning || !["部署", "真机验证"].includes(detail.status)}
+                      onClick={() =>
+                        void runDeliveryAction(detail.id, "reopen", { note: deliveryNote }, "已退回开发", detail.projectId)
+                      }
+                    >
+                      退回开发
+                    </button>
+                    <button
+                      type="button"
+                      className="rdw-btn-secondary"
+                      disabled={deliveryRunning || detail.status !== "完成"}
+                      onClick={() => void runDeliveryAction(detail.id, "archive", null, "已归档并清理工作目录与过程文件", detail.projectId)}
+                    >
+                      归档并清理
+                    </button>
+                  </div>
+                  <label className="rdw-qmeta">
+                    <span className="rdw-qmeta-label">部署 / 退回说明</span>
+                    <input
+                      className="rdw-input"
+                      value={deliveryNote}
+                      onChange={(event) => setDeliveryNote(event.target.value)}
+                      placeholder="确认部署或退回开发时可填写说明（退回必填）"
+                    />
+                  </label>
+                  <div className="rdw-doc-section-head">
+                    <span>记录真机验证证据</span>
+                  </div>
+                  <div className="rdw-qlist">
+                    <input
+                      className="rdw-input"
+                      value={evidenceTitle}
+                      onChange={(event) => setEvidenceTitle(event.target.value)}
+                      placeholder="验收项标题，例如：AC-1 详情页展示草稿"
+                    />
+                    <select
+                      className="rdw-input"
+                      value={evidenceResult}
+                      onChange={(event) => setEvidenceResult(event.target.value as "pass" | "fail" | "manual")}
+                    >
+                      <option value="pass">通过</option>
+                      <option value="manual">人工确认</option>
+                      <option value="fail">失败</option>
+                    </select>
+                    <textarea
+                      className="rdw-textarea"
+                      value={evidenceDetail}
+                      onChange={(event) => setEvidenceDetail(event.target.value)}
+                      placeholder="实际观察结果、接口返回或截图路径"
+                    />
+                    <div>
+                      <button
+                        type="button"
+                        className="rdw-btn-secondary"
+                        disabled={deliveryRunning}
+                        onClick={() => void submitEvidence(detail.id, detail.projectId)}
+                      >
+                        添加证据
+                      </button>
+                    </div>
+                  </div>
+                  {evidences.length === 0 ? (
+                    <div className="rdw-hint">还没有部署或真机验证证据。</div>
+                  ) : (
+                    <div className="rdw-qlist">
+                      {evidences.map((item) => (
+                        <article key={item.id} className="rdw-qcard">
+                          <div className="rdw-qhead">
+                            <span className="rdw-qtitle">
+                              [{item.kind === "deploy" ? "部署" : "真机"}] {item.title}
+                            </span>
+                            <span className="rdw-hint">
+                              {item.result === "pass" ? "通过" : item.result === "manual" ? "人工确认" : "失败"} · {item.createdAt}
+                            </span>
+                          </div>
+                          {item.detail ? <div className="rdw-qbody">{item.detail}</div> : null}
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              ) : activeTab === "questions" ? (
+                <section className="rdw-doc" aria-label="待回答问题">
+                  <div className="rdw-doc-section-head">
+                    <span>需要你回答（{pendingCount} 条待答 / 共 {questions.length} 条）</span>
+                    <span className="rdw-hint">每条都带了建议答案，可以直接采纳</span>
+                  </div>
+                  {questions.length === 0 ? (
+                    <div className="rdw-hint">还没有问题。先摸底，再点「开始澄清」。</div>
+                  ) : (
+                    <div className="rdw-qlist">
+                      {questions.map((item) => (
+                        <article key={item.id} className={`rdw-qcard${item.status === "answered" ? " rdw-qcard-done" : ""}`}>
+                          <div className="rdw-qhead">
+                            <span className="rdw-qseq">Q{item.seq}</span>
+                            <span className="rdw-qtitle">{item.title}</span>
+                            {item.status === "answered" ? <span className="rdw-qdone">已答</span> : null}
+                          </div>
+                          <div className="rdw-qbody">{item.question}</div>
+                          {item.why ? (
+                            <div className="rdw-qmeta">
+                              <span className="rdw-qmeta-label">为什么问</span>
+                              {item.why}
+                            </div>
+                          ) : null}
+                          {item.recommendation ? (
+                            <div className="rdw-qmeta">
+                              <span className="rdw-qmeta-label">建议</span>
+                              {item.recommendation}
+                            </div>
+                          ) : null}
+                          <textarea
+                            className="rdw-textarea rdw-qanswer"
+                            rows={3}
+                            value={answerDrafts[item.id] ?? ""}
+                            onChange={(event) =>
+                              setAnswerDrafts((prev) => ({ ...prev, [item.id]: event.target.value }))
+                            }
+                            placeholder="填写回答，或直接采纳上面的建议"
+                          />
+                          <div className="rdw-qactions">
+                            <button
+                              type="button"
+                              className="rdw-btn-primary"
+                              onClick={() => void submitAnswer(item.id)}
+                            >
+                              {item.status === "answered" ? "更新回答" : "提交回答"}
+                            </button>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              ) : activeTab === "decisions" ? (
+                <section className="rdw-doc" aria-label="系统自决项">
+                  <div className="rdw-doc-section-head">
+                    <span>系统自己定的（{decisions.length} 条）</span>
+                    <span className="rdw-hint">有异议就在问答里提出来</span>
+                  </div>
+                  {decisions.length === 0 ? (
+                    <div className="rdw-hint">还没有自决项。</div>
+                  ) : (
+                    <div className="rdw-qlist">
+                      {decisions.map((item) => (
+                        <article key={item.id} className="rdw-qcard">
+                          <div className="rdw-qhead">
+                            <span className={`rdw-authority rdw-authority-${item.authority}`}>
+                              {item.authority === "project_evidence" ? "代码可确定" : item.authority === "upstream" ? "上游已定" : "技术选择"}
+                            </span>
+                            <span className="rdw-qtitle">{item.title}</span>
+                          </div>
+                          <div className="rdw-qbody">{item.decision}</div>
+                          <div className="rdw-qmeta">
+                            <span className="rdw-qmeta-label">依据</span>
+                            {item.reason}
+                          </div>
+                          {item.source ? (
+                            <div className="rdw-qmeta">
+                              <span className="rdw-qmeta-label">出处</span>
+                              <code>{item.source}</code>
+                            </div>
+                          ) : null}
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              ) : (
+                <>
+                  {detail.reconDraft ? (
+                    <section className="rdw-doc" aria-label="PRD 草稿">
+                      <div className="rdw-doc-section-head">
+                        <span>PRD 草稿</span>
+                        <span className="rdw-hint">由摸底读代码生成</span>
+                      </div>
+                      <pre className="rdw-prd-content">{detail.reconDraft}</pre>
+                    </section>
+                  ) : null}
+
+                  <section className="rdw-doc" aria-label={detail.prd ? "PRD 内容" : "目标内容"}>
+                    <div className="rdw-doc-section-head">
+                      <span>{detail.prd ? "原始 PRD" : "一句话目标"}</span>
+                    </div>
+                    <pre className="rdw-prd-content">
+                      {detail.prd || detail.goal || "这条需求还没有 PRD 或目标。"}
+                    </pre>
+                    {!detail.prd && detail.goal && !detail.reconDraft ? (
+                      <div className="rdw-hint rdw-doc-hint">
+                        下一步：点「开始摸底」，系统会读代码生成 PRD 草稿。
+                      </div>
+                    ) : null}
+                  </section>
+                </>
+              )}
+            </div>
+          ) : selectedProject ? (
+            <div className="rdw-overview">
+              <div className="rdw-overview-card">
+                <div className="rdw-overview-meta">
+                  <h1 className="rdw-overview-title">{selectedProject.name}</h1>
+                  <div className="rdw-breadcrumb-path">{selectedProject.path}</div>
+                  <div className="rdw-overview-stats">
+                    共 {selectedProject.requirements.length} 条需求
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="rdw-btn-primary"
+                  onClick={() => openReqModal(selectedProject.id)}
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                    <line x1="8" y1="3" x2="8" y2="13" />
+                    <line x1="3" y1="8" x2="13" y2="8" />
+                  </svg>
+                  <span>新建需求</span>
+                </button>
+              </div>
+
+              {selectedProject.requirements.length > 0 ? (
+                <div className="rdw-overview-list">
+                  <div className="rdw-overview-list-head">项目需求</div>
+                  {selectedProject.requirements.map((req) => (
+                    <button
+                      key={req.id}
+                      type="button"
+                      className="rdw-overview-req-row"
+                      onClick={() => void openRequirement(req.id, selectedProject.id)}
+                    >
+                      <span>{req.title}</span>
+                      <span className={`rdw-badge rdw-badge-${getStatusTone(req.status)}`}>
+                        {req.status}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div className="rdw-main-empty">
+              <h1 className="rdw-main-empty-title">欢迎使用需求交付工作区</h1>
+              <p className="rdw-main-empty-desc">
+                {projects.length === 0
+                  ? "工作区中还没有打开任何项目。先打开一个本地项目目录，然后新建需求并贴入 PRD。"
+                  : "请在左侧工作区选择一个项目或需求。"}
+              </p>
+              <button type="button" className="rdw-btn-primary" onClick={openProjectModal}>
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <line x1="8" y1="3" x2="8" y2="13" />
+                  <line x1="3" y1="8" x2="13" y2="8" />
+                </svg>
+                <span>打开项目</span>
+              </button>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Open Project Modal */}
+      {projectModalOpen ? (
+        <div
+          className="rdw-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rdw-project-modal-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setProjectModalOpen(false);
+          }}
+        >
+          <form className="rdw-modal" onSubmit={handleAddProject}>
+            <div className="rdw-modal-head">
+              <span className="rdw-modal-title" id="rdw-project-modal-title">
+                打开本地项目
+              </span>
+              <button
+                type="button"
+                className="rdw-icon-btn"
+                aria-label="关闭窗口"
+                onClick={() => setProjectModalOpen(false)}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                  <line x1="4" y1="4" x2="12" y2="12" />
+                  <line x1="12" y1="4" x2="4" y2="12" />
+                </svg>
+              </button>
+            </div>
+
+            <div className="rdw-modal-body">
+              <div className="rdw-field">
+                <label className="rdw-label" htmlFor="rdw-local-project-path">
+                  本地目录
+                </label>
+                <div className="rdw-input-row">
+                  <input
+                    id="rdw-local-project-path"
+                    type="text"
+                    className="rdw-input"
+                    value={projectPath}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      setProjectPath(next);
+                      if (!projectName.trim() && next.trim()) {
+                        setProjectName(getFolderName(next.trim()));
+                      }
+                    }}
+                    placeholder="/Users/..."
+                  />
+                  <button type="button" className="rdw-btn-secondary" onClick={() => void pickLocalFolder()}>
+                    浏览本机目录
+                  </button>
+                </div>
+              </div>
+
+              <div className="rdw-field">
+                <label className="rdw-label" htmlFor="rdw-local-project-name">
+                  项目名称
+                </label>
+                <input
+                  id="rdw-local-project-name"
+                  type="text"
+                  className="rdw-input"
+                  value={projectName}
+                  onChange={(event) => setProjectName(event.target.value)}
+                  placeholder="例如：order-center"
+                />
+              </div>
+
+              {projectModalError ? <div className="rdw-inline-error">{projectModalError}</div> : null}
+            </div>
+
+            <div className="rdw-modal-foot">
+              <button
+                type="button"
+                className="rdw-btn-secondary"
+                onClick={() => setProjectModalOpen(false)}
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="rdw-btn-primary"
+                disabled={projectSubmitting}
+              >
+                {projectSubmitting ? "正在打开..." : "打开项目"}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
+      {/* Create Requirement Modal */}
+      {reqModalOpen ? (
+        <div
+          className="rdw-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rdw-create-modal-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setReqModalOpen(false);
+          }}
+        >
+          <form className="rdw-modal" onSubmit={handleAddRequirement}>
+            <div className="rdw-modal-head">
+              <span className="rdw-modal-title" id="rdw-create-modal-title">
+                新建需求
+              </span>
+              <button
+                type="button"
+                className="rdw-icon-btn"
+                aria-label="关闭窗口"
+                onClick={() => setReqModalOpen(false)}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                  <line x1="4" y1="4" x2="12" y2="12" />
+                  <line x1="12" y1="4" x2="4" y2="12" />
+                </svg>
+              </button>
+            </div>
+
+            <div className="rdw-modal-body">
+              <div className="rdw-field">
+                <label className="rdw-label" htmlFor="rdw-req-project-select">
+                  所属项目
+                </label>
+                <select
+                  id="rdw-req-project-select"
+                  className="rdw-select"
+                  value={reqProjectId}
+                  onChange={(event) => setReqProjectId(Number(event.target.value))}
+                >
+                  {projects.map((project) => (
+                    <option key={project.id} value={project.id}>
+                      {project.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="rdw-field">
+                <label className="rdw-label" htmlFor="rdw-req-title-input">
+                  需求标题
+                </label>
+                <input
+                  id="rdw-req-title-input"
+                  type="text"
+                  className="rdw-input"
+                  value={reqTitle}
+                  onChange={(event) => setReqTitle(event.target.value)}
+                  placeholder="例如：订单列表支持导出筛选结果"
+                  autoFocus
+                />
+              </div>
+
+              <div className="rdw-field">
+                <span className="rdw-label">需求来源</span>
+                <div className="rdw-seg" role="group" aria-label="需求来源">
+                  <button
+                    type="button"
+                    className="rdw-seg-btn"
+                    aria-pressed={reqMode === "prd"}
+                    onClick={() => setReqMode("prd")}
+                  >
+                    有 PRD
+                  </button>
+                  <button
+                    type="button"
+                    className="rdw-seg-btn"
+                    aria-pressed={reqMode === "goal"}
+                    onClick={() => setReqMode("goal")}
+                  >
+                    只有目标
+                  </button>
+                </div>
+              </div>
+
+              {reqMode === "prd" ? (
+                <div className="rdw-field">
+                  <label className="rdw-label" htmlFor="rdw-req-prd-input">
+                    PRD 描述
+                  </label>
+                  <textarea
+                    id="rdw-req-prd-input"
+                    className="rdw-textarea"
+                    value={reqPrd}
+                    onChange={(event) => setReqPrd(event.target.value)}
+                    placeholder="说明业务背景、核心改动范围与验收标准"
+                    rows={7}
+                  />
+                </div>
+              ) : (
+                <div className="rdw-field">
+                  <label className="rdw-label" htmlFor="rdw-req-goal-input">
+                    一句话目标
+                  </label>
+                  <input
+                    id="rdw-req-goal-input"
+                    type="text"
+                    className="rdw-input"
+                    value={reqGoal}
+                    onChange={(event) => setReqGoal(event.target.value)}
+                    placeholder="例如：登录接口太慢，优化到 500ms 内"
+                  />
+                  <div className="rdw-hint">
+                    没有 PRD 也行。系统会先摸底读代码，再反过来生成一份 PRD 草稿给你确认。
+                  </div>
+                </div>
+              )}
+
+              {reqModalError ? <div className="rdw-inline-error">{reqModalError}</div> : null}
+            </div>
+
+            <div className="rdw-modal-foot">
+              <button
+                type="button"
+                className="rdw-btn-secondary"
+                onClick={() => setReqModalOpen(false)}
+              >
+                取消
+              </button>
+              <button type="submit" className="rdw-btn-primary" disabled={reqSubmitting}>
+                {reqSubmitting ? "正在创建..." : "创建需求"}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
+      {toast ? (
+        <div className="rdw-toast" role="status" aria-live="polite">
+          {toast}
+        </div>
+      ) : null}
+    </div>
+  );
+}

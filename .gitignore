@@ -1,0 +1,8 @@
+.tools/
+.data/
+.run/
+.local/
+.worktrees/
+node_modules/
+frontend/dist/
+.DS_Store
