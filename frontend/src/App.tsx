@@ -239,6 +239,8 @@ export function App() {
   const [updateStep, setUpdateStep] = useState("");
   const [updateOpen, setUpdateOpen] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateStatus | null>(null);
+  /** 本页面会话内更新到新版本、还没点「刷新页面」的结果。 */
+  const [pendingRefresh, setPendingRefresh] = useState<UpdateStatus | null>(null);
   const [currentCommit, setCurrentCommit] = useState("");
   const [updateBanner, setUpdateBanner] = useState<UpdateBanner | null>(null);
   const [updateErrorText, setUpdateErrorText] = useState("");
@@ -592,15 +594,13 @@ export function App() {
         const data = (await response.json()) as UpdateStatus;
         setUpdateSupported(Boolean(data.supported));
         setCurrentCommit(shortCommit(data.currentCommit || data.afterCommit));
-        if (!data.supported) return;
-        if (data.state === "running") {
+        // 只恢复「更新中」；done/error 属于历史记录，不当作本页面的结果
+        if (data.supported && data.state === "running") {
           updateLockRef.current = true;
           setUpdating(true);
           setUpdateStep(data.step || "pull");
           setUpdateOpen(true);
           scheduleUpdatePoll();
-        } else if (data.state !== "idle") {
-          setUpdateResult(data);
         }
       })
       .catch(() => undefined);
@@ -664,7 +664,14 @@ export function App() {
       setUpdating(false);
       setUpdateStep("");
       setUpdateResult(data);
+      if (data.state === "done" && data.beforeCommit && data.afterCommit && data.beforeCommit !== data.afterCommit) {
+        // 只有真的更新到了新版本才留「待刷新」结果
+        setPendingRefresh(data);
+        setUpdateOpen(true);
+        return;
+      }
       if (data.state === "done") {
+        setPendingRefresh(null);
         setUpdateOpen(true);
         return;
       }
@@ -696,13 +703,21 @@ export function App() {
   }
 
   function reloadToNewVersion() {
-    if (updateResult) rememberBanner(updateResult);
+    const target = pendingRefresh ?? updateResult;
+    if (target) rememberBanner(target);
     window.location.reload();
   }
 
   function reopenResult() {
-    if (!updateResult) return;
+    if (!pendingRefresh) return;
+    setUpdateResult(pendingRefresh);
     setUpdateOpen(true);
+  }
+
+  function closeUpdatePanel() {
+    setUpdateOpen(false);
+    // 已是最新或失败关掉后，下次点更新要重新检查，不保留旧结果
+    if (!pendingRefresh) setUpdateResult(null);
   }
 
   async function handleUpdate() {
@@ -712,6 +727,7 @@ export function App() {
     setUpdateStep("pull");
     setUpdateOpen(true);
     setUpdateResult(null);
+    setPendingRefresh(null);
     setUpdateErrorText("");
     try {
       const response = await fetch("/api/update", { method: "POST" });
@@ -765,19 +781,33 @@ export function App() {
   function toggleUpdatePanel() {
     if (!updateSupported) return;
     if (updateOpen) {
-      setUpdateOpen(false);
+      closeUpdatePanel();
       return;
     }
-    if (!updating && !updateResult) {
-      void handleUpdate();
+    if (updating) {
+      setUpdateOpen(true);
       return;
     }
-    setUpdateOpen(true);
+    if (pendingRefresh) {
+      // 本页面还有待刷新的新版本，重新展开它
+      setUpdateResult(pendingRefresh);
+      setUpdateOpen(true);
+      return;
+    }
+    // 其他情况一律发起一次新检查
+    setUpdateResult(null);
+    void handleUpdate();
   }
 
   const latestDone = updateResult?.state === "done" ? updateResult : null;
+  // 只有本页面会话里真的更新到新版本、还没刷新，才算有「待刷新结果」
   const hasNewVersion = Boolean(
-    latestDone && latestDone.beforeCommit && latestDone.afterCommit && latestDone.beforeCommit !== latestDone.afterCommit,
+    pendingRefresh &&
+      latestDone &&
+      pendingRefresh.beforeCommit &&
+      pendingRefresh.afterCommit &&
+      pendingRefresh.beforeCommit !== pendingRefresh.afterCommit &&
+      latestDone.afterCommit === pendingRefresh.afterCommit,
   );
   const updateFailed = updateResult?.state === "error";
 
@@ -1100,7 +1130,7 @@ export function App() {
                       type="button"
                       className="rdw-icon-btn"
                       aria-label="关闭浮层"
-                      onClick={() => setUpdateOpen(false)}
+                      onClick={closeUpdatePanel}
                     >
                       ✕
                     </button>
@@ -1138,7 +1168,7 @@ export function App() {
                         <button type="button" className="rdw-btn-primary" onClick={() => void handleUpdate()}>
                           重试
                         </button>
-                        <button type="button" className="rdw-btn-secondary" onClick={() => setUpdateOpen(false)}>
+                        <button type="button" className="rdw-btn-secondary" onClick={closeUpdatePanel}>
                           关闭
                         </button>
                       </div>
@@ -1172,7 +1202,7 @@ export function App() {
                         <button type="button" className="rdw-btn-primary" onClick={reloadToNewVersion}>
                           刷新页面
                         </button>
-                        <button type="button" className="rdw-btn-secondary" onClick={() => setUpdateOpen(false)}>
+                        <button type="button" className="rdw-btn-secondary" onClick={closeUpdatePanel}>
                           稍后
                         </button>
                       </div>
@@ -1184,7 +1214,7 @@ export function App() {
                         <code>{shortCommit(latestDone.currentCommit || latestDone.afterCommit)}</code>
                       </div>
                       <div className="rdw-update-actions">
-                        <button type="button" className="rdw-btn-primary" onClick={() => setUpdateOpen(false)}>
+                        <button type="button" className="rdw-btn-primary" onClick={closeUpdatePanel}>
                           知道了
                         </button>
                       </div>
@@ -1224,10 +1254,10 @@ export function App() {
         </div>
       ) : null}
 
-      {!updateOpen && updateResult?.state === "done" && hasNewVersion && !updateBanner ? (
+      {!updateOpen && pendingRefresh && !updateBanner ? (
         <div className="rdw-update-tip">
           <button type="button" className="rdw-update-tip-btn" onClick={reopenResult}>
-            已更新到 {shortCommit(updateResult.afterCommit)}，点此查看更新内容
+            已更新到 {shortCommit(pendingRefresh.afterCommit)}，点此查看更新内容
           </button>
         </div>
       ) : null}
