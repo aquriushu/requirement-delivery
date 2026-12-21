@@ -29,18 +29,22 @@ if (Get-RunningPid) {
 $env:Path = "$(Join-Path $Root '.tools\node');$env:Path"
 New-Item -ItemType Directory -Force -Path (Join-Path $Root ".run") | Out-Null
 
-if (-not (Test-Path (Join-Path $Root "frontend\dist\index.html"))) {
-    Write-Host "正在构建前端页面（只做一次）..."
-    Push-Location (Join-Path $Root "frontend")
+foreach ($legacy in @("backend\node_modules", "frontend\node_modules")) {
+    $legacyPath = Join-Path $Root $legacy
+    if (Test-Path $legacyPath) { Remove-Item $legacyPath -Recurse -Force }
+}
+
+if (-not (Test-Path (Join-Path $Root "node_modules"))) {
+    Write-Host "正在安装依赖（只做一次）..."
+    Push-Location $Root
     npm install
-    npm run build
     Pop-Location
 }
 
-if (-not (Test-Path (Join-Path $Root "backend\node_modules"))) {
-    Write-Host "正在安装后端依赖（只做一次）..."
-    Push-Location (Join-Path $Root "backend")
-    npm install
+if (-not (Test-Path (Join-Path $Root "frontend\dist\index.html"))) {
+    Write-Host "正在构建前端页面（只做一次）..."
+    Push-Location $Root
+    npm run build
     Pop-Location
 }
 

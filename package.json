@@ -1,0 +1,10 @@
+{
+  "name": "requirement-delivery",
+  "private": true,
+  "workspaces": ["backend", "frontend"],
+  "scripts": {
+    "build": "npm run build -w frontend",
+    "dev": "npm run dev -w frontend",
+    "start:backend": "npm run start -w backend"
+  }
+}

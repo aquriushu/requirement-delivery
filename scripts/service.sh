@@ -35,14 +35,16 @@ start_service() {
   export PATH="$ROOT/.tools/node/bin:$PATH"
   mkdir -p "$ROOT/.run"
 
-  if [ ! -f "$ROOT/frontend/dist/index.html" ]; then
-    echo "正在构建前端页面（只做一次）..."
-    (cd "$ROOT/frontend" && npm install --silent && npm run build) >>"$LOG" 2>&1
+  rm -rf "$ROOT/backend/node_modules" "$ROOT/frontend/node_modules"
+
+  if [ ! -d "$ROOT/node_modules" ]; then
+    echo "正在安装依赖（只做一次）..."
+    (cd "$ROOT" && npm install --silent) >>"$LOG" 2>&1
   fi
 
-  if [ ! -d "$ROOT/backend/node_modules" ]; then
-    echo "正在安装后端依赖（只做一次）..."
-    (cd "$ROOT/backend" && npm install --silent) >>"$LOG" 2>&1
+  if [ ! -f "$ROOT/frontend/dist/index.html" ]; then
+    echo "正在构建前端页面（只做一次）..."
+    (cd "$ROOT" && npm run build) >>"$LOG" 2>&1
   fi
 
   cd "$ROOT/backend"
