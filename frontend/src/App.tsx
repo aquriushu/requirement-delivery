@@ -49,6 +49,8 @@ type EvidenceItem = {
   createdAt: string;
 };
 
+type ExecutorOption = { id: string; label: string; installed: boolean };
+
 type DecisionItem = {
   id: number;
   title: string;
@@ -149,6 +151,8 @@ export function App() {
   const [evidenceResult, setEvidenceResult] = useState<"pass" | "fail" | "manual">("pass");
   const [evidenceDetail, setEvidenceDetail] = useState("");
   const [deliveryNote, setDeliveryNote] = useState("");
+  const [executors, setExecutors] = useState<ExecutorOption[]>([]);
+  const [executorId, setExecutorId] = useState("cursor");
 
   function showToast(message: string) {
     setToast(message);
@@ -481,6 +485,15 @@ export function App() {
       })
       .catch(() => undefined);
 
+    fetch("/api/executors")
+      .then(async (response) => {
+        if (!response.ok) return;
+        const data = (await response.json()) as { selected: string; executors: ExecutorOption[] };
+        setExecutors(data.executors);
+        setExecutorId(data.selected);
+      })
+      .catch(() => undefined);
+
     fetchBoard()
       .then((data) => {
         for (const project of data) {
@@ -495,6 +508,29 @@ export function App() {
       })
       .catch((reason: Error) => setError(reason.message));
   }, []);
+
+  async function chooseExecutor(id: string) {
+    const previous = executorId;
+    setExecutorId(id);
+    try {
+      const response = await fetch("/api/executors", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      if (!response.ok) {
+        setExecutorId(previous);
+        setError(await readError(response));
+        return;
+      }
+      const data = (await response.json()) as { selected: string; executors: ExecutorOption[] };
+      setExecutors(data.executors);
+      setExecutorId(data.selected);
+    } catch {
+      setExecutorId(previous);
+      setError("网络错误，切换执行器失败。");
+    }
+  }
 
   function openProjectModal() {
     setError("");
@@ -676,6 +712,19 @@ export function App() {
         </div>
 
         <div className="rdw-header-actions">
+          {executors.length > 0 ? (
+            <label className="rdw-executor">
+              <span>执行器</span>
+              <select aria-label="执行器" value={executorId} onChange={(event) => void chooseExecutor(event.target.value)}>
+                {executors.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                    {item.installed ? "" : "（未安装）"}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
           <div className="rdw-theme-switch" role="group" aria-label="界面主题">
             <button
               type="button"

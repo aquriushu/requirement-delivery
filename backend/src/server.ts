@@ -12,7 +12,7 @@ import {
   requirementDetail,
 } from "./board.ts";
 import { pickFolder } from "./folder-picker.ts";
-import { executorStatus } from "./executor.ts";
+import { executorStatus, setSelectedExecutor } from "./executor.ts";
 import { startRecon } from "./recon.ts";
 import {
   DECISION_MODES,
@@ -90,6 +90,17 @@ app.get("/api/requirements/:id", async (request) => {
 });
 
 app.get("/api/executors", async () => executorStatus());
+
+app.post("/api/executors", async (request) => {
+  const body = request.body as { id?: string };
+  if (!body?.id?.trim()) throw new ApiError(400, "请选择执行器");
+  try {
+    setSelectedExecutor(body.id);
+  } catch {
+    throw new ApiError(400, "未知执行器");
+  }
+  return executorStatus();
+});
 
 app.post("/api/requirements/:id/recon", async (request) => {
   const id = Number((request.params as { id: string }).id);

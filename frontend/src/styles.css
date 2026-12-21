@@ -144,6 +144,25 @@ textarea:focus-visible {
   gap: 8px;
 }
 
+.rdw-executor {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--rdw-text-muted);
+  font-size: 12px;
+}
+
+.rdw-executor select {
+  appearance: none;
+  background: var(--rdw-bg-sidebar);
+  color: var(--rdw-text);
+  border: 1px solid var(--rdw-border);
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 12px;
+  padding: 4px 8px;
+}
+
 .rdw-theme-switch {
   display: inline-flex;
   align-items: center;

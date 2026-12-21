@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { requirementDir, writeStepFile, writeStepInput, writeStepOutput } from "./artifacts.ts";
 import { db } from "./db.ts";
-import { defaultExecutor } from "./executor.ts";
+import { defaultExecutor, executorMissing } from "./executor.ts";
 import { ApiError, storePath } from "./runtime.ts";
 
 /** 摸底提示词。只读，不改代码，产出 PRD 草稿。 */
@@ -83,7 +83,7 @@ export async function startRecon(requirementId: number) {
 
   const executor = defaultExecutor();
   if (!executor.command()) {
-    throw new ApiError(400, "没有找到 cursor-agent。请先在终端运行 cursor-agent login 完成登录。");
+    throw new ApiError(400, executorMissing(executor.id));
   }
 
   const prompt = reconPrompt({

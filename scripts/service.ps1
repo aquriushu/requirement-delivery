@@ -14,14 +14,14 @@ function Get-RunningPid {
 }
 
 if ($args[0] -eq "stop") {
-    $pid = Get-RunningPid
-    if ($pid) { Stop-Process -Id $pid -Force -ErrorAction SilentlyContinue }
+    $runningPid = Get-RunningPid
+    if ($runningPid) { Stop-Process -Id $runningPid -Force -ErrorAction SilentlyContinue }
     Remove-Item $PidFile -ErrorAction SilentlyContinue
     exit 0
 }
 
 if (Get-RunningPid) {
-    Start-Process "http://localhost:$Port"
+    Start-Process "http://127.0.0.1:$Port"
     exit 0
 }
 
@@ -55,8 +55,8 @@ $process.Id | Set-Content $PidFile
 
 for ($i = 0; $i -lt 40; $i++) {
     try {
-        Invoke-WebRequest "http://localhost:$Port/api/runtime" -UseBasicParsing -TimeoutSec 1 | Out-Null
-        Start-Process "http://localhost:$Port"
+        Invoke-WebRequest "http://127.0.0.1:$Port/api/runtime" -UseBasicParsing -TimeoutSec 1 | Out-Null
+        Start-Process "http://127.0.0.1:$Port"
         exit 0
     } catch {
         Start-Sleep -Milliseconds 500

@@ -125,3 +125,10 @@ db.exec(`
 `);
 
 db.exec("CREATE INDEX IF NOT EXISTS idx_evidences_req ON evidences(requirement_id)");
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )
+`);

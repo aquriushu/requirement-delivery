@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { requirementDir, writeStepInput, writeStepOutput } from "./artifacts.ts";
 import { db } from "./db.ts";
-import { defaultExecutor } from "./executor.ts";
+import { defaultExecutor, executorMissing } from "./executor.ts";
 import { ApiError, storePath } from "./runtime.ts";
 
 /** 决策强度：决定 agent 把边界情况归给自己还是交给人。 */
@@ -122,7 +122,7 @@ export async function startClarify(requirementId: number) {
   const row = getRequirement(requirementId);
   const executor = defaultExecutor();
   if (!executor.command()) {
-    throw new ApiError(400, "没有找到 cursor-agent。请先在终端运行 cursor-agent login 完成登录。");
+    throw new ApiError(400, executorMissing(executor.id));
   }
 
   const prompt = clarifyPrompt(row);

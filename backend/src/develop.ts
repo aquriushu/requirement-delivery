@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { requirementDir, writeStepInput, writeStepOutput } from "./artifacts.ts";
 import { db } from "./db.ts";
-import { defaultExecutor } from "./executor.ts";
+import { defaultExecutor, executorMissing } from "./executor.ts";
 import { ApiError, storePath } from "./runtime.ts";
 import { latestDocument } from "./spec.ts";
 
@@ -93,7 +93,7 @@ export async function startDevelop(requirementId: number) {
 
   const executor = defaultExecutor();
   if (!executor.command()) {
-    throw new ApiError(400, "没有找到 cursor-agent。请先在终端运行 cursor-agent login 完成登录。");
+    throw new ApiError(400, executorMissing(executor.id));
   }
 
   const projectPath = storePath(row.project_path);

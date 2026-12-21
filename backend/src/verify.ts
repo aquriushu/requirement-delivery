@@ -4,7 +4,7 @@ import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { writeStepFile } from "./artifacts.ts";
 import { db } from "./db.ts";
-import { defaultExecutor } from "./executor.ts";
+import { defaultExecutor, executorMissing } from "./executor.ts";
 import { ApiError, storePath } from "./runtime.ts";
 
 export type WorkflowCheck = {
@@ -186,7 +186,11 @@ export async function startVerify(requirementId: number) {
 
   for (let attempt = 1; failed && attempt <= 3; attempt += 1) {
     if (results.some((item) => item.code !== 0 && item.environment)) break;
-    if (!executor.command()) break;
+    if (!executor.command()) {
+      const message = executorMissing(executor.id);
+      db.prepare("UPDATE requirements SET verify_error = ? WHERE id = ?").run(message, requirementId);
+      throw new ApiError(400, message);
+    }
     const prompt = [
       "本地验证没通过。根据下面的命令输出修改代码。",
       "不要改验证命令，不要提交，不要推送。",
