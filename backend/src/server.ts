@@ -11,7 +11,7 @@ import {
   listDirectories,
   requirementDetail,
 } from "./board.ts";
-import { pickFolder } from "./folder-picker.ts";
+import { pickFolder, warmWindowsPicker } from "./folder-picker.ts";
 import { projectConfig, saveProjectConfig } from "./project-config.ts";
 import { executorStatus, setSelectedExecutor } from "./executor.ts";
 import { startRecon } from "./recon.ts";
@@ -247,3 +247,6 @@ if (existsSync(staticRoot)) {
 }
 
 await app.listen({ port, host: "0.0.0.0" });
+
+// 后台预热 Windows 选目录程序，避免第一次点击才编译或冷启动
+void warmWindowsPicker();
