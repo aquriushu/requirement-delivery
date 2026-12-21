@@ -34,6 +34,31 @@ function ensureIgnored(projectPath: string) {
   writeFileSync(file, `${prefix}${missing.join("\n")}\n`, "utf8");
 }
 
+/** 有 origin 远程就先同步基线，只更新 remote-tracking ref，不碰当前分支和工作区。 */
+async function syncBaseline(projectPath: string, baseline: string): Promise<string> {
+  const remote = await git(projectPath, ["remote"]);
+  const hasOrigin = remote.code === 0 && remote.stdout.split(/\r?\n/).map((line) => line.trim()).includes("origin");
+
+  if (hasOrigin) {
+    const fetched = await git(projectPath, ["fetch", "origin", baseline]);
+    if (fetched.code !== 0) {
+      const detail = (fetched.stderr || fetched.stdout).trim();
+      throw new ApiError(400, `同步远端基线「${baseline}」失败，已停下来：${detail || "无法访问 origin"}`);
+    }
+    const tracked = await git(projectPath, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${baseline}^{commit}`]);
+    if (tracked.code !== 0 || !tracked.stdout.trim()) {
+      throw new ApiError(400, `远端没有基线分支「origin/${baseline}」，请先在项目接入页确认基线分支`);
+    }
+    return tracked.stdout.trim();
+  }
+
+  const local = await git(projectPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${baseline}^{commit}`]);
+  if (local.code !== 0 || !local.stdout.trim()) {
+    throw new ApiError(400, `基线分支「${baseline}」不存在，请先在项目接入页确认基线分支`);
+  }
+  return local.stdout.trim();
+}
+
 /** 从配置的基线分支切 feature/<需求 id>，工作目录放在 .worktrees/<需求 id>/。 */
 export async function prepareWorktree(projectPath: string, requirementId: number, baseline: string) {
   const inside = await git(projectPath, ["rev-parse", "--is-inside-work-tree"]);
@@ -44,11 +69,7 @@ export async function prepareWorktree(projectPath: string, requirementId: number
     throw new ApiError(400, "请先在项目接入页确认基线分支");
   }
 
-  const resolved = await git(projectPath, ["rev-parse", "--verify", "--quiet", `${baseline}^{commit}`]);
-  if (resolved.code !== 0 || !resolved.stdout.trim()) {
-    throw new ApiError(400, `基线分支「${baseline}」不存在，请先在项目接入页确认基线分支`);
-  }
-  const baselineCommit = resolved.stdout.trim();
+  const baselineCommit = await syncBaseline(projectPath, baseline);
 
   const branch = `feature/${requirementId}`;
   const worktree = join(projectPath, ".worktrees", String(requirementId));
@@ -87,7 +108,7 @@ export async function prepareWorktree(projectPath: string, requirementId: number
     }
     args = ["worktree", "add", worktree, branch];
   } else {
-    args = ["worktree", "add", "-b", branch, worktree, baseline];
+    args = ["worktree", "add", "-b", branch, worktree, baselineCommit];
   }
   const added = await git(projectPath, args);
   if (added.code !== 0) {
