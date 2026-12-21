@@ -4,6 +4,7 @@ import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { writeStepFile } from "./artifacts.ts";
 import { db } from "./db.ts";
+import { effectiveConfig, type WorkflowConfig } from "./project-config.ts";
 import { defaultExecutor, executorMissing } from "./executor.ts";
 import { ApiError, storePath } from "./runtime.ts";
 
@@ -51,6 +52,24 @@ export function parseWorkflow(text: string): WorkflowCheck {
     commands: commandLines(sectionBody(text, "推送前本地必须跑通的命令")),
     allowStart: first === "能",
     startCommand: startLines[0] ?? "",
+  };
+}
+
+/** 把项目配置的验证规则和 workflow.md 的兜底结果合并：配置有值就绝不被文件覆盖。 */
+export function mergeCheck(config: WorkflowConfig, fallback: WorkflowCheck): WorkflowCheck {
+  const commands = (config.verifyCommands ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .map((line) => line.replace(/^[-*]\s+/, "").trim())
+    .filter((line) => line && line !== "无");
+
+  const allow = (config.allowLocalStart ?? "").trim();
+  const start = (config.startCommand ?? "").trim();
+
+  return {
+    commands: commands.length > 0 ? commands : fallback.commands,
+    allowStart: allow ? allow === "能" : fallback.allowStart,
+    startCommand: start || fallback.startCommand,
   };
 }
 
@@ -159,11 +178,11 @@ function formatLog(results: CommandResult[]): string {
 export async function startVerify(requirementId: number) {
   const row = db
     .prepare(
-      `SELECT r.status, p.path AS project_path
+      `SELECT r.status, r.project_id, p.path AS project_path
        FROM requirements r JOIN projects p ON p.id = r.project_id
        WHERE r.id = ?`,
     )
-    .get(requirementId) as { status: string; project_path: string } | undefined;
+    .get(requirementId) as { status: string; project_id: number; project_path: string } | undefined;
   if (!row) throw new ApiError(404, "需求不存在");
   if (row.status !== "本地验证") throw new ApiError(400, "先完成开发，才能本地验证");
 
@@ -173,9 +192,12 @@ export async function startVerify(requirementId: number) {
 
   const workflowPath = join(worktree, "docs", "workflow.md");
   const workflow = existsSync(workflowPath) ? readFileSync(workflowPath, "utf8") : "";
-  const check = parseWorkflow(workflow);
+  const fallback = parseWorkflow(workflow);
+  const check = mergeCheck(await effectiveConfig(row.project_id), fallback);
+
   if (check.commands.length === 0) {
-    const message = "docs/workflow.md 还没写「推送前本地必须跑通的命令」，本地验证停下来";
+    const message =
+      "请先在项目接入页填写「推送前必跑命令」，或在 docs/workflow.md 写「推送前本地必须跑通的命令」，本地验证停下来";
     db.prepare("UPDATE requirements SET verify_error = ? WHERE id = ?").run(message, requirementId);
     throw new ApiError(400, message);
   }
@@ -204,7 +226,7 @@ export async function startVerify(requirementId: number) {
 
   if (!failed && check.allowStart) {
     if (!check.startCommand) {
-      const message = "workflow.md 写了可以本地启动，但没有启动命令。环境问题，不继续修";
+      const message = "配置了可以本地启动，但没有启动命令。环境问题，不继续修";
       db.prepare("UPDATE requirements SET verify_error = ? WHERE id = ?").run(message, requirementId);
       throw new ApiError(400, message);
     }

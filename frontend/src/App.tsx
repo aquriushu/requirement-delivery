@@ -2270,6 +2270,14 @@ export function App() {
                                       提 MR
                                     </button>
                                   </div>
+                                ) : field.key === "verifyCommands" ? (
+                                  <textarea
+                                    className="rdw-textarea"
+                                    rows={4}
+                                    value={editValue}
+                                    onChange={(event) => setEditValue(event.target.value)}
+                                    placeholder={"一行一条，例如：\nnpm run lint\nnpm test"}
+                                  />
                                 ) : (
                                   <input
                                     type="text"
