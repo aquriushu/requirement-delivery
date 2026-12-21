@@ -28,36 +28,121 @@ type FlowNode = {
 };
 
 const NODE_H = 62;
-const CENTER = 210;
+/** 主干列中心。 */
+const CENTER = 200;
+/** 右侧分支列中心。 */
+const SIDE = 470;
+/** 回流虚线共用的竖向通道。 */
+const RETURN_X = 372;
+const SIDE_W = 200;
 
 function branchName(config: FlowConfig): string {
   return config.featurePattern.trim() || "feature/<需求id>";
 }
 
-/** 节点位置：主干竖直排列，右侧放修复分支。 */
+function centered(id: string, y: number, w: number, h: number, center = CENTER) {
+  return { id, x: center - w / 2, y, w, h };
+}
+
+/** 节点位置：主干竖直排列，右侧放修复分支，右侧框与对应菱形垂直居中。 */
 function buildNodes(config: FlowConfig): FlowNode[] {
+  const verifyY = 300;
+  const confirmY = 540;
+  const conflictY = 700;
+  const liveY = 1010;
+  const decisionH = 88;
+
   return [
-    { id: "start", kind: "start", title: "开始：基线分支（拉最新）", field: "baselineBranch", x: CENTER - 95, y: 12, w: 190, h: 46 },
-    { id: "cut", kind: "step", title: `从基线切出 ${branchName(config)}`, detail: "每个需求一次，建 .worktrees/<需求id>/", field: "featurePattern", x: CENTER - 105, y: 90, w: 210, h: NODE_H },
-    { id: "dev", kind: "step", title: `在 ${branchName(config)} 上开发/修复`, detail: "同一个 worktree，不新建分支", x: CENTER - 105, y: 186, w: 210, h: NODE_H },
-    { id: "verify", kind: "decision", title: "本地验证通过？", detail: config.verifyCommands.trim() || undefined, field: "verifyCommands", x: CENTER - 85, y: 282, w: 170, h: 84 },
-    { id: "push", kind: "step", title: `推送 ${branchName(config)}`, x: CENTER - 95, y: 400, w: 190, h: NODE_H },
-    { id: "confirm", kind: "decision", title: "人工确认合入？", x: CENTER - 85, y: 496, w: 170, h: 84 },
-    { id: "conflict", kind: "decision", title: "与验证分支有冲突？", field: "verifyBranch", x: CENTER - 85, y: 614, w: 170, h: 84 },
-    { id: "merge", kind: "step", title: "合入验证分支", detail: config.verifyBranch.trim() || undefined, field: "verifyBranch", x: CENTER - 105, y: 732, w: 210, h: NODE_H },
-    { id: "deploy", kind: "step", title: "部署 + 真机验证", detail: config.deployPipeline.trim() || undefined, field: "deployPipeline", x: CENTER - 105, y: 828, w: 210, h: NODE_H },
-    { id: "live", kind: "decision", title: "真机验证通过？", x: CENTER - 85, y: 924, w: 170, h: 84 },
-    { id: "release", kind: "step", title: "发版路径", detail: config.releasePath.trim() || undefined, field: "releasePath", x: CENTER - 105, y: 1042, w: 210, h: NODE_H },
-    { id: "done", kind: "end", title: "完成", x: CENTER - 95, y: 1138, w: 190, h: 46 },
-    { id: "fix", kind: "step", title: "同一个 AI 修复（最多 3 次）", x: 452, y: 282, w: 190, h: NODE_H },
-    { id: "resolve", kind: "step", title: "临时分支解冲突", detail: "临时分支先合回验证分支，feature 再合入", x: 452, y: 614, w: 200, h: NODE_H },
-    { id: "wait", kind: "step", title: "停在需求页等待确认", x: 452, y: 496, w: 190, h: NODE_H },
-    { id: "otherfix", kind: "step", title: "换一个 AI 在同一 feature 修复", x: 452, y: 924, w: 200, h: NODE_H },
+    { ...centered("start", 12, 210, 46), kind: "start", title: "开始：基线分支（拉最新）", field: "baselineBranch" },
+    {
+      ...centered("cut", 92, 240, NODE_H),
+      kind: "step",
+      title: `从基线切出 ${branchName(config)}`,
+      detail: "每个需求一次，建 .worktrees/<需求id>/",
+      field: "featurePattern",
+    },
+    {
+      ...centered("dev", 190, 240, NODE_H),
+      kind: "step",
+      title: `在 ${branchName(config)} 上开发/修复`,
+      detail: "同一个 worktree，不新建分支",
+    },
+    {
+      ...centered("verify", verifyY, 180, decisionH),
+      kind: "decision",
+      title: "本地验证通过？",
+      detail: config.verifyCommands.trim() || undefined,
+      field: "verifyCommands",
+    },
+    { ...centered("push", 424, 210, NODE_H), kind: "step", title: `推送 ${branchName(config)}` },
+    { ...centered("confirm", confirmY, 180, decisionH), kind: "decision", title: "人工确认合入？" },
+    {
+      ...centered("conflict", conflictY, 180, decisionH),
+      kind: "decision",
+      title: "与验证分支有冲突？",
+      field: "verifyBranch",
+    },
+    {
+      ...centered("merge", 824, 240, NODE_H),
+      kind: "step",
+      title: "合入验证分支",
+      detail: config.verifyBranch.trim() || undefined,
+      field: "verifyBranch",
+    },
+    {
+      ...centered("deploy", 922, 240, NODE_H),
+      kind: "step",
+      title: "部署 + 真机验证",
+      detail: config.deployPipeline.trim() || undefined,
+      field: "deployPipeline",
+    },
+    { ...centered("live", liveY, 180, decisionH), kind: "decision", title: "真机验证通过？" },
+    {
+      ...centered("release", 1134, 240, NODE_H),
+      kind: "step",
+      title: "发版路径",
+      detail: config.releasePath.trim() || undefined,
+      field: "releasePath",
+    },
+    { ...centered("done", 1230, 210, 46), kind: "end", title: "完成" },
+    {
+      ...centered("fix", verifyY + decisionH / 2 - NODE_H / 2, SIDE_W, NODE_H, SIDE),
+      kind: "step",
+      title: "同一个 AI 修复（最多 3 次）",
+      detail: "修复后回到开发/修复",
+    },
+    {
+      ...centered("wait", confirmY + decisionH / 2 - NODE_H / 2, SIDE_W, NODE_H, SIDE),
+      kind: "step",
+      title: "停在需求页等待确认",
+      detail: "确认后才继续",
+    },
+    {
+      ...centered("resolve", conflictY + decisionH / 2 - NODE_H / 2, SIDE_W, NODE_H, SIDE),
+      kind: "step",
+      title: "临时分支解冲突",
+      detail: "修复后回到开发/修复",
+    },
+    {
+      ...centered("otherfix", liveY + decisionH / 2 - NODE_H / 2, SIDE_W, NODE_H, SIDE),
+      kind: "step",
+      title: "换一个 AI 在同一 feature 修复",
+      detail: "修复后回到开发/修复",
+    },
   ];
 }
 
-type Edge = { from: string; to: string; label?: string; dashed?: boolean };
+type Edge = {
+  from: string;
+  to: string;
+  label?: string;
+  dashed?: boolean;
+};
 
+/**
+ * 判断节点到右侧框用一条水平直线，其余按主干直连或走共享回流通道。
+ * 「停在需求页等待确认」不需要回线。
+ */
 const EDGES: Edge[] = [
   { from: "start", to: "cut" },
   { from: "cut", to: "dev" },
@@ -85,40 +170,67 @@ function nodeMap(nodes: FlowNode[]): Record<string, FlowNode> {
   return map;
 }
 
-function anchor(node: FlowNode, side: "top" | "bottom" | "left" | "right") {
-  if (side === "top") return { x: node.x + node.w / 2, y: node.y };
-  if (side === "bottom") return { x: node.x + node.w / 2, y: node.y + node.h };
-  if (side === "left") return { x: node.x, y: node.y + node.h / 2 };
+type Point = { x: number; y: number };
+
+function top(node: FlowNode): Point {
+  return { x: node.x + node.w / 2, y: node.y };
+}
+function bottom(node: FlowNode): Point {
+  return { x: node.x + node.w / 2, y: node.y + node.h };
+}
+function left(node: FlowNode): Point {
+  return { x: node.x, y: node.y + node.h / 2 };
+}
+function right(node: FlowNode): Point {
   return { x: node.x + node.w, y: node.y + node.h / 2 };
 }
 
-function edgePath(from: FlowNode, to: FlowNode, index: number) {
-  const down = to.y > from.y + from.h - 1;
-  const sameColumn = Math.abs(from.x + from.w / 2 - (to.x + to.w / 2)) < 40;
+function polyline(points: Point[]): string {
+  return points.map((point, index) => `${index === 0 ? "M" : "L"} ${point.x} ${point.y}`).join(" ");
+}
 
-  if (down && sameColumn) {
-    const start = anchor(from, "bottom");
-    const end = anchor(to, "top");
-    return { d: `M ${start.x} ${start.y} L ${end.x} ${end.y}`, labelX: start.x + 10, labelY: (start.y + end.y) / 2 };
-  }
-  if (down) {
-    const start = anchor(from, "bottom");
-    const end = anchor(to, "top");
-    const midY = start.y + 22;
+type EdgeLayout = { d: string; label?: { x: number; y: number } };
+
+function layoutEdge(edge: Edge, from: FlowNode, to: FlowNode): EdgeLayout {
+  const toSideColumn = to.x > from.x + from.w - 1;
+  const sameColumn = Math.abs(from.x + from.w / 2 - (to.x + to.w / 2)) < 2;
+
+  // 菱形 → 右侧框：一条水平直线，标签紧贴菱形出口
+  if (toSideColumn) {
+    const start = right(from);
+    const end = left(to);
     return {
-      d: `M ${start.x} ${start.y} L ${start.x} ${midY} L ${end.x} ${midY} L ${end.x} ${end.y}`,
-      labelX: (start.x + end.x) / 2,
-      labelY: midY - 6,
+      d: polyline([start, end]),
+      label: edge.label ? { x: start.x + 14, y: start.y - 7 } : undefined,
     };
   }
-  // 往左上回到主干
-  const start = anchor(from, "left");
-  const end = anchor(to, "right");
-  const midX = start.x - 26 - index * 4;
+
+  // 右侧框 → 主干：统一走同一条竖向通道，避免并排两条虚线
+  if (from.x > to.x + to.w - 1) {
+    const start = left(from);
+    const end = right(to);
+    return {
+      d: polyline([start, { x: RETURN_X, y: start.y }, { x: RETURN_X, y: end.y }, end]),
+    };
+  }
+
+  // 主干内部：同列直连
+  if (sameColumn) {
+    const start = bottom(from);
+    const end = top(to);
+    return {
+      d: polyline([start, end]),
+      label: edge.label ? { x: start.x + 16, y: start.y + 20 } : undefined,
+    };
+  }
+
+  // 主干内部但需要错位（合入验证分支这种）：短折线，标签放在拐角旁
+  const start = bottom(from);
+  const end = top(to);
+  const midY = start.y + (end.y - start.y) / 2;
   return {
-    d: `M ${start.x} ${start.y} L ${midX} ${start.y} L ${midX} ${end.y} L ${end.x} ${end.y}`,
-    labelX: midX - 4,
-    labelY: (start.y + end.y) / 2,
+    d: polyline([start, { x: start.x, y: midY }, { x: end.x, y: midY }, end]),
+    label: edge.label ? { x: start.x + 16, y: start.y + 20 } : undefined,
   };
 }
 
@@ -150,13 +262,16 @@ function textLines(node: FlowNode, value: string) {
   const cx = node.x + node.w / 2;
   const lines: { text: string; y: number; cls: string }[] = [];
   const hasDetail = Boolean(node.detail);
-  const baseY = node.kind === "decision" ? node.y + node.h / 2 - (hasDetail ? 12 : 5) : node.y + (hasDetail ? 20 : node.h / 2 - 5);
+  const baseY =
+    node.kind === "decision"
+      ? node.y + node.h / 2 - (hasDetail ? 12 : 5)
+      : node.y + (hasDetail ? 22 : node.h / 2 - 5);
   lines.push({ text: node.title, y: baseY, cls: "rdw-flow-text" });
   if (hasDetail) {
     lines.push({ text: node.detail!, y: baseY + 15, cls: "rdw-flow-detail" });
   }
   if (value) {
-    lines.push({ text: value, y: (hasDetail ? baseY + 30 : baseY + 15), cls: "rdw-flow-value" });
+    lines.push({ text: value, y: hasDetail ? baseY + 30 : baseY + 15, cls: "rdw-flow-value" });
   }
   return { cx, lines };
 }
@@ -171,35 +286,43 @@ type Props = {
 export function ProjectFlow({ config, missing, onPickField }: Props) {
   const nodes = buildNodes(config);
   const map = nodeMap(nodes);
-  const width = 680;
-  const height = 1200;
+  const width = 690;
+  const height = 1290;
 
   return (
     <div className="rdw-flow-wrap">
       <svg className="rdw-flow" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="项目研发流程图">
         <defs>
-          <marker id="rdw-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <marker
+            id="rdw-arrow"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto"
+          >
             <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--rdw-text-muted)" />
           </marker>
         </defs>
 
-        {EDGES.map((edge, index) => {
+        {EDGES.map((edge) => {
           const from = map[edge.from];
           const to = map[edge.to];
           if (!from || !to) return null;
-          const path = edgePath(from, to, index);
+          const layout = layoutEdge(edge, from, to);
           return (
             <g key={`${edge.from}-${edge.to}`}>
               <path
-                d={path.d}
+                d={layout.d}
                 fill="none"
                 stroke="var(--rdw-text-muted)"
                 strokeWidth="1.2"
                 strokeDasharray={edge.dashed ? "4 3" : undefined}
                 markerEnd="url(#rdw-arrow)"
               />
-              {edge.label ? (
-                <text x={path.labelX} y={path.labelY} className="rdw-flow-label" textAnchor="middle">
+              {layout.label ? (
+                <text x={layout.label.x} y={layout.label.y} className="rdw-flow-label" textAnchor="start">
                   {edge.label}
                 </text>
               ) : null}

@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { ProjectFlow } from "./ProjectFlow";
+import { ProjectFlow, type FlowConfig } from "./ProjectFlow";
 
 type Requirement = { id: number; title: string; status: string };
 type RequirementDetail = {
@@ -137,6 +137,21 @@ function getStatusTone(status: string): string {
   return "discover";
 }
 
+const BRANCH_HINT = "这里要填分支名，不是仓库地址。例如 test 或 master。";
+
+/** 和前端输入框共用：像仓库地址、含空白或明显不是分支名都算非法。 */
+function isInvalidBranchName(value: string): boolean {
+  const text = value.trim();
+  if (!text) return false;
+  if (/\s/.test(text)) return true;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(text)) return true;
+  if (/^git@/i.test(text)) return true;
+  if (/\.git$/i.test(text)) return true;
+  if (text.includes("@") && text.includes(":")) return true;
+  if (/[\\/]/.test(text)) return true;
+  return false;
+}
+
 function updateStepLabel(step: string): string {
   if (step === "pull") return "拉取代码...";
   if (step === "install") return "安装依赖...";
@@ -235,6 +250,19 @@ export function App() {
   const [editValue, setEditValue] = useState("");
   const [configError, setConfigError] = useState("");
   const [configSaving, setConfigSaving] = useState(false);
+  // 项目接入弹窗
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [setupProjectId, setSetupProjectId] = useState<number | null>(null);
+  const [setupView, setSetupView] = useState<ProjectConfigView | null>(null);
+  const [setupBaseline, setSetupBaseline] = useState("");
+  const [setupVerify, setSetupVerify] = useState("");
+  const [setupRelease, setSetupRelease] = useState("");
+  const [setupError, setSetupError] = useState("");
+  const [setupSaving, setSetupSaving] = useState(false);
+  const configRequestRef = useRef(0);
+  const setupDismissedRef = useRef<Set<number>>(new Set());
+  const baselineInputRef = useRef<HTMLInputElement | null>(null);
+  const verifyInputRef = useRef<HTMLInputElement | null>(null);
   const [updating, setUpdating] = useState(false);
   const [updateStep, setUpdateStep] = useState("");
   const [updateOpen, setUpdateOpen] = useState(false);
@@ -625,6 +653,7 @@ export function App() {
         }
         if (data.length > 0) {
           setSelectedProjectId(data[0].id);
+          void loadProjectConfig(data[0].id, { openSetupIfNotReady: true });
         }
       })
       .catch((reason: Error) => setError(reason.message));
@@ -889,6 +918,8 @@ export function App() {
       setSelectedReqId(null);
       setDetail(null);
       showToast(`已打开项目「${created.name}」`);
+      // 新项目立即读取配置并弹接入确认，标题带项目名
+      await loadProjectConfig(created.id, { openSetupIfNotReady: true });
     } catch {
       setProjectModalError("网络错误，打开项目失败。");
     } finally {
@@ -921,15 +952,35 @@ export function App() {
     showToast(`已移除项目「${project.name}」`);
   }
 
-  function openReqModal(targetProjectId?: number) {
+  async function openReqModal(targetProjectId?: number) {
     setError("");
     setReqModalError("");
+    const fallbackId: number | null = targetProjectId ?? selectedProjectId ?? projects[0]?.id ?? null;
+    // 先确认这个项目的配置，未确认就去接入弹窗
+    if (fallbackId !== null) {
+      const id = fallbackId;
+      let view = projectConfigView && projectConfigView.id === id ? projectConfigView : null;
+      if (!view) {
+        try {
+          const response = await fetch(`/api/projects/${id}/config`);
+          if (response.ok) view = (await response.json()) as ProjectConfigView;
+        } catch {
+          view = null;
+        }
+      }
+      if (view) {
+        setProjectConfigView(view);
+        if (!view.ready) {
+          openSetupModal(view);
+          return;
+        }
+      }
+    }
     setReqTitle("");
     setReqMode("prd");
     setReqPrd("");
     setReqGoal("");
-    const fallbackId = targetProjectId ?? selectedProjectId ?? projects[0]?.id ?? "";
-    setReqProjectId(fallbackId);
+    setReqProjectId(fallbackId ?? "");
     setReqModalOpen(true);
   }
 
@@ -993,16 +1044,74 @@ export function App() {
     void loadProjectConfig(id);
   }
 
-  async function loadProjectConfig(id: number) {
+  /** 只认最后一次请求，切换项目时旧响应直接丢弃。 */
+  async function loadProjectConfig(id: number, options?: { openSetupIfNotReady?: boolean }) {
+    const token = ++configRequestRef.current;
     try {
       const response = await fetch(`/api/projects/${id}/config`);
+      if (token !== configRequestRef.current) return;
       if (!response.ok) {
         setProjectConfigView(null);
         return;
       }
-      setProjectConfigView((await response.json()) as ProjectConfigView);
+      const data = (await response.json()) as ProjectConfigView;
+      if (token !== configRequestRef.current) return;
+      setProjectConfigView(data);
+      if (options?.openSetupIfNotReady && !data.ready && !setupDismissedRef.current.has(id)) {
+        openSetupModal(data);
+      }
     } catch {
-      setProjectConfigView(null);
+      if (token === configRequestRef.current) setProjectConfigView(null);
+    }
+  }
+
+  function openSetupModal(view: ProjectConfigView) {
+    setSetupView(view);
+    setSetupProjectId(view.id);
+    setSetupBaseline(view.config.baselineBranch ?? "");
+    setSetupVerify(view.config.verifyBranch ?? "");
+    setSetupRelease(view.config.releasePath ?? "");
+    setSetupError("");
+    setSetupOpen(true);
+    setReqModalOpen(false);
+  }
+
+  function closeSetupModal(dismiss: boolean) {
+    if (dismiss && setupProjectId !== null) {
+      setupDismissedRef.current.add(setupProjectId);
+    }
+    setSetupOpen(false);
+    setSetupError("");
+  }
+
+  async function submitSetup() {
+    if (setupProjectId === null) return;
+    if (baselineInvalid || verifyInvalid || !setupBaseline.trim() || !setupVerify.trim()) return;
+    setSetupSaving(true);
+    setSetupError("");
+    try {
+      const response = await fetch(`/api/projects/${setupProjectId}/config`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          baselineBranch: setupBaseline.trim(),
+          verifyBranch: setupVerify.trim(),
+          releasePath: setupRelease.trim(),
+        }),
+      });
+      if (!response.ok) {
+        setSetupError(await readError(response));
+        return;
+      }
+      const data = (await response.json()) as ProjectConfigView;
+      setProjectConfigView(data);
+      setSetupOpen(false);
+      setSetupError("");
+      showToast("项目接入完成");
+    } catch {
+      setSetupError("网络错误，保存失败。");
+    } finally {
+      setSetupSaving(false);
     }
   }
 
@@ -1043,6 +1152,33 @@ export function App() {
 
   const currentStepIndex = detail ? detail.steps.indexOf(detail.status) : -1;
   const pendingCount = questions.filter((item) => item.status !== "answered").length;
+
+  // 接入弹窗的实时校验与流程图预览
+  const baselineInvalid = isInvalidBranchName(setupBaseline);
+  const verifyInvalid = isInvalidBranchName(setupVerify);
+  const setupCanSubmit =
+    Boolean(setupBaseline.trim()) &&
+    Boolean(setupVerify.trim()) &&
+    !baselineInvalid &&
+    !verifyInvalid &&
+    !setupSaving;
+  const setupFlowConfig: FlowConfig = {
+    baselineBranch: setupBaseline.trim(),
+    verifyBranch: setupVerify.trim(),
+    releasePath: setupRelease.trim(),
+    featurePattern: setupView?.config.featurePattern ?? "",
+    mergeMode: setupView?.config.mergeMode ?? "",
+    verifyCommands: setupView?.config.verifyCommands ?? "",
+    startCommand: setupView?.config.startCommand ?? "",
+    allowLocalStart: setupView?.config.allowLocalStart ?? "",
+    commitFormat: setupView?.config.commitFormat ?? "",
+    remoteUrl: setupView?.config.remoteUrl ?? "",
+    deployPipeline: setupView?.config.deployPipeline ?? "",
+  };
+  const setupMissing = [
+    ...(setupBaseline.trim() && !baselineInvalid ? [] : ["baselineBranch"]),
+    ...(setupVerify.trim() && !verifyInvalid ? [] : ["verifyBranch"]),
+  ];
 
   return (
     <div className="rdw-shell">
@@ -1328,7 +1464,7 @@ export function App() {
                           className="rdw-icon-btn"
                           title="新建需求"
                           aria-label={`在 ${project.name} 下新建需求`}
-                          onClick={() => openReqModal(project.id)}
+                          onClick={() => void openReqModal(project.id)}
                         >
                           <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
                             <path d="M8 3.5 V12.5" />
@@ -1940,9 +2076,15 @@ export function App() {
                 <button
                   type="button"
                   className="rdw-btn-primary"
-                  disabled={projectConfigView ? !projectConfigView.ready : false}
-                  title={projectConfigView && !projectConfigView.ready ? "请先确认基线分支" : undefined}
-                  onClick={() => openReqModal(selectedProject.id)}
+                  disabled={!projectConfigView || !projectConfigView.ready}
+                  title={
+                    !projectConfigView
+                      ? "正在读取项目配置"
+                      : !projectConfigView.ready
+                        ? "请先确认基线分支和验证分支"
+                        : undefined
+                  }
+                  onClick={() => void openReqModal(selectedProject.id)}
                 >
                   <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                     <line x1="8" y1="3" x2="8" y2="13" />
@@ -1988,18 +2130,18 @@ export function App() {
                           <div className="rdw-config-value">
                             {isEditing ? (
                               field.kind === "branch" ? (
-                                <select
-                                  className="rdw-select"
-                                  value={editValue}
-                                  onChange={(event) => setEditValue(event.target.value)}
-                                >
-                                  <option value="">选择分支</option>
-                                  {projectConfigView.branches.map((branch) => (
-                                    <option key={branch} value={branch}>
-                                      {branch}
-                                    </option>
-                                  ))}
-                                </select>
+                                <>
+                                  <input
+                                    type="text"
+                                    className="rdw-input"
+                                    value={editValue}
+                                    onChange={(event) => setEditValue(event.target.value)}
+                                    placeholder="填分支名，例如 master、test、stag（不要填仓库地址）"
+                                  />
+                                  {isInvalidBranchName(editValue) ? (
+                                    <div className="rdw-field-error">{BRANCH_HINT}</div>
+                                  ) : null}
+                                </>
                               ) : field.kind === "merge" ? (
                                 <div className="rdw-seg" role="group" aria-label={field.label}>
                                   <button
@@ -2044,7 +2186,7 @@ export function App() {
                                 <button
                                   type="button"
                                   className="rdw-btn-primary"
-                                  disabled={configSaving}
+                                  disabled={configSaving || (field.kind === "branch" && isInvalidBranchName(editValue))}
                                   onClick={() => void saveConfigField(field.key, editValue)}
                                 >
                                   {configSaving ? "保存中..." : "保存"}
@@ -2116,6 +2258,125 @@ export function App() {
           )}
         </main>
       </div>
+
+      {/* Project Setup Modal */}
+      {setupOpen && setupView ? (
+        <div
+          className="rdw-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rdw-setup-modal-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) closeSetupModal(false);
+          }}
+        >
+          <div className="rdw-modal rdw-setup-modal">
+            <div className="rdw-modal-head">
+              <span className="rdw-modal-title" id="rdw-setup-modal-title">
+                项目接入：{setupView.name}
+              </span>
+              <button
+                type="button"
+                className="rdw-icon-btn"
+                aria-label="关闭窗口"
+                onClick={() => closeSetupModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="rdw-modal-body">
+              <div className="rdw-setup-project">
+                项目：{setupView.name}（{setupView.path}）
+              </div>
+
+              <div className="rdw-field">
+                <label className="rdw-label" htmlFor="rdw-setup-baseline">
+                  基线分支名称（必填）
+                </label>
+                <input
+                  id="rdw-setup-baseline"
+                  ref={baselineInputRef}
+                  type="text"
+                  className={`rdw-input${baselineInvalid ? " rdw-input-invalid" : ""}`}
+                  value={setupBaseline}
+                  onChange={(event) => setSetupBaseline(event.target.value)}
+                  placeholder="填分支名，例如 master、test、stag（不要填仓库地址）"
+                />
+                {baselineInvalid ? (
+                  <div className="rdw-field-error">{BRANCH_HINT}</div>
+                ) : (
+                  <div className="rdw-field-hint">
+                    从哪条分支切 feature，开发时会自动 fetch 远端最新基线并校验分支存在；不确定可以问开发。
+                  </div>
+                )}
+              </div>
+
+              <div className="rdw-field">
+                <label className="rdw-label" htmlFor="rdw-setup-verify">
+                  验证分支名称（必填）
+                </label>
+                <input
+                  id="rdw-setup-verify"
+                  ref={verifyInputRef}
+                  type="text"
+                  className={`rdw-input${verifyInvalid ? " rdw-input-invalid" : ""}`}
+                  value={setupVerify}
+                  onChange={(event) => setSetupVerify(event.target.value)}
+                  placeholder="填分支名，例如 test（不要填仓库地址）"
+                />
+                {verifyInvalid ? (
+                  <div className="rdw-field-error">{BRANCH_HINT}</div>
+                ) : (
+                  <div className="rdw-field-hint">需求验收通过后，feature 合入这条分支。</div>
+                )}
+              </div>
+
+              <div className="rdw-field">
+                <label className="rdw-label" htmlFor="rdw-setup-release">
+                  发版路径（可选，可稍后补）
+                </label>
+                <input
+                  id="rdw-setup-release"
+                  type="text"
+                  className="rdw-input"
+                  value={setupRelease}
+                  onChange={(event) => setSetupRelease(event.target.value)}
+                  placeholder="例如 stag → version → master"
+                />
+              </div>
+
+              <div className="rdw-setup-preview">
+                <div className="rdw-config-hint">流程预览（按当前输入实时更新）</div>
+                <ProjectFlow
+                  config={setupFlowConfig}
+                  missing={setupMissing}
+                  onPickField={(field) => {
+                    if (field === "baselineBranch") baselineInputRef.current?.focus();
+                    else if (field === "verifyBranch") verifyInputRef.current?.focus();
+                  }}
+                />
+              </div>
+
+              {setupError ? <div className="rdw-inline-error">{setupError}</div> : null}
+            </div>
+
+            <div className="rdw-modal-foot">
+              <button type="button" className="rdw-btn-secondary" onClick={() => closeSetupModal(true)}>
+                稍后再说
+              </button>
+              <button
+                type="button"
+                className="rdw-btn-primary"
+                disabled={!setupCanSubmit}
+                onClick={() => void submitSetup()}
+              >
+                {setupSaving ? "正在保存..." : "确认流程并完成接入"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {/* Open Project Modal */}
       {projectModalOpen ? (

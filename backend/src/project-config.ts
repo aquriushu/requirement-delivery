@@ -21,10 +21,26 @@ export type WorkflowConfig = {
 export type ConfigField = {
   key: keyof WorkflowConfig;
   label: string;
-  /** text 用输入框；branch 用分支下拉；merge 用单选。 */
+  /** text 用输入框；branch 用分支输入框；merge 用单选。 */
   kind: "text" | "branch" | "merge";
   hint: string;
 };
+
+/** 分支名不合法时给用户的提示，前后端共用同一套判断。 */
+export const BRANCH_HINT = "这里要填分支名，不是仓库地址。例如 test 或 master。";
+
+/** 像仓库地址、含空白、或明显不是分支名的输入一律不合法。 */
+export function isInvalidBranchName(value: string): boolean {
+  const text = value.trim();
+  if (!text) return false;
+  if (/\s/.test(text)) return true;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(text)) return true;
+  if (/^git@/i.test(text)) return true;
+  if (/\.git$/i.test(text)) return true;
+  if (text.includes("@") && text.includes(":")) return true;
+  if (/[\\/]/.test(text)) return true;
+  return false;
+}
 
 export const CONFIG_FIELDS: ConfigField[] = [
   { key: "baselineBranch", label: "基线分支", kind: "branch", hint: "从哪条分支切 feature，建工作目录只用它" },
@@ -193,7 +209,7 @@ export type ProjectConfigView = {
   /** 每一项的实际来源，用于页面提示。 */
   sources: Record<string, "saved" | "workflow" | "missing">;
   missing: string[];
-  /** 基线分支确认了才能开工。 */
+  /** 基线分支和验证分支都确认了才能开工。 */
   ready: boolean;
 };
 
@@ -219,7 +235,7 @@ export async function projectConfig(id: number): Promise<ProjectConfigView> {
       sources[field.key] = "missing";
     }
   }
-  if (row.baseline_branch?.trim() && !sources.baselineBranch.startsWith("saved")) {
+  if (row.baseline_branch?.trim() && sources.baselineBranch !== "saved") {
     config.baselineBranch = row.baseline_branch.trim();
     sources.baselineBranch = "saved";
   }
@@ -228,20 +244,25 @@ export async function projectConfig(id: number): Promise<ProjectConfigView> {
     sources.verifyBranch = "saved";
   }
 
+  // 历史存进去的仓库地址等非法值视为缺失，逼用户重新确认
+  for (const key of ["baselineBranch", "verifyBranch"] as const) {
+    if (config[key] && isInvalidBranchName(config[key])) {
+      config[key] = "";
+      sources[key] = "missing";
+    }
+  }
+
   const isGit = (await git(projectPath, ["rev-parse", "--is-inside-work-tree"])).stdout.trim() === "true";
+  // 只读本地分支，远端分支可能上千条，会拖慢接口
   let branches: string[] = [];
   if (isGit) {
-    const listed = await git(projectPath, ["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"]);
+    const listed = await git(projectPath, ["for-each-ref", "--format=%(refname:short)", "refs/heads"]);
     if (listed.code === 0) {
-      branches = Array.from(
-        new Set(
-          listed.stdout
-            .split(/\r?\n/)
-            .map((line) => line.trim())
-            .filter((line) => line && !line.endsWith("/HEAD"))
-            .map((line) => (line.startsWith("origin/") ? line.slice(7) : line)),
-        ),
-      ).sort((left, right) => left.localeCompare(right));
+      branches = listed.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .sort((left, right) => left.localeCompare(right));
     }
   }
 
@@ -255,22 +276,47 @@ export async function projectConfig(id: number): Promise<ProjectConfigView> {
     config,
     sources,
     missing,
-    ready: Boolean(config.baselineBranch),
+    ready: Boolean(config.baselineBranch && config.verifyBranch),
   };
 }
 
-/** 保存用户确认或修改后的配置。空值表示清掉这一项，回到 workflow.md。 */
+/** 按字段合并保存：没传的字段保持原值，传空字符串表示清掉该项。 */
 export async function saveProjectConfig(id: number, input: Partial<WorkflowConfig>) {
-  getProjectRow(id);
+  const row = getProjectRow(id);
+
+  const baseline = input.baselineBranch;
+  if (typeof baseline === "string" && isInvalidBranchName(baseline)) {
+    throw new ApiError(400, `基线分支${BRANCH_HINT}`);
+  }
+  const verify = input.verifyBranch;
+  if (typeof verify === "string" && isInvalidBranchName(verify)) {
+    throw new ApiError(400, `验证分支${BRANCH_HINT}`);
+  }
+
+  // 先把现有配置读出来，再只覆盖本次传了的字段
+  const current = savedConfig(row);
   const merged: Record<string, string> = {};
   for (const field of CONFIG_FIELDS) {
-    const value = input[field.key];
-    if (typeof value === "string" && value.trim()) merged[field.key] = value.trim();
+    const existing = (current[field.key] ?? "").trim();
+    if (existing) merged[field.key] = existing;
   }
+  for (const field of CONFIG_FIELDS) {
+    const value = input[field.key];
+    if (typeof value !== "string") continue;
+    const text = value.trim();
+    if (text) merged[field.key] = text;
+    else delete merged[field.key];
+  }
+
+  const nextBaseline =
+    typeof baseline === "string" ? baseline.trim() : (merged.baselineBranch ?? row.baseline_branch ?? "").trim();
+  const nextVerify =
+    typeof verify === "string" ? verify.trim() : (merged.verifyBranch ?? row.verify_branch ?? "").trim();
+
   db.prepare("UPDATE projects SET workflow_config = ?, baseline_branch = ?, verify_branch = ? WHERE id = ?").run(
     JSON.stringify(merged),
-    merged.baselineBranch ?? null,
-    merged.verifyBranch ?? null,
+    nextBaseline || null,
+    nextVerify || null,
     id,
   );
   return projectConfig(id);
@@ -286,6 +332,9 @@ export async function requireBaseline(projectId: number): Promise<WorkflowConfig
   const config = await effectiveConfig(projectId);
   if (!config.baselineBranch.trim()) {
     throw new ApiError(400, "请先在项目接入页确认基线分支");
+  }
+  if (!config.verifyBranch.trim()) {
+    throw new ApiError(400, "请先在项目接入页确认验证分支");
   }
   return config;
 }
