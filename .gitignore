@@ -4,5 +4,6 @@
 .local/
 .worktrees/
 node_modules/
+package-lock.json
 frontend/dist/
 .DS_Store
