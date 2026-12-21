@@ -58,7 +58,7 @@ type ProjectConfigView = {
   isGit: boolean;
   branches: string[];
   config: Record<string, string>;
-  sources: Record<string, "saved" | "workflow" | "missing">;
+  sources: Record<string, "saved" | "workflow" | "default" | "missing">;
   missing: string[];
   ready: boolean;
 };
@@ -71,7 +71,12 @@ const CONFIG_FIELDS: ConfigFieldMeta[] = [
   { key: "remoteUrl", label: "远程仓库地址", kind: "text", hint: "推送 feature 用的 origin" },
   { key: "releasePath", label: "发版路径", kind: "text", hint: "哪条分支合到哪条分支，要不要打 tag" },
   { key: "featurePattern", label: "feature 命名规则", kind: "text", hint: "默认 feature/<需求id>" },
-  { key: "commitFormat", label: "提交信息格式", kind: "text", hint: "提交时套用的格式" },
+  { key: "commitTemplate", label: "提交信息模板", kind: "text", hint: "占位符：{author} {ticket} {type} {title} {id}" },
+  { key: "commitAuthor", label: "提交人姓名", kind: "text", hint: "默认取项目 git config user.name" },
+  { key: "commitTypeFeature", label: "需求开发类型", kind: "text", hint: "需求开发用的 type，默认 feat" },
+  { key: "commitTypeFix", label: "Bug 修复类型", kind: "text", hint: "Bug 修复用的 type，默认 fix" },
+  { key: "commitTypeNoPrd", label: "无 PRD 小改动类型", kind: "text", hint: "无 PRD 小改动用的 type，默认 chore" },
+  { key: "commitAllowedTypes", label: "允许的提交类型", kind: "text", hint: "逗号分隔，校验时限定 type" },
   { key: "verifyCommands", label: "推送前必跑命令", kind: "text", hint: "一行一条，本地验证按顺序跑" },
   { key: "allowLocalStart", label: "能否本地启动", kind: "text", hint: "填「能」或「不能」" },
   { key: "startCommand", label: "启动命令", kind: "text", hint: "端口用 {port} 占位" },
@@ -153,6 +158,47 @@ function isInvalidBranchName(value: string): boolean {
   return false;
 }
 
+const COMMIT_DEFAULTS: Record<string, string> = {
+  commitTemplate: "[{author}] #{ticket} {type}: {title}",
+  commitTypeFeature: "feat",
+  commitTypeFix: "fix",
+  commitTypeNoPrd: "chore",
+  commitAllowedTypes: "feat,fix,refactor,chore,docs,test,style",
+};
+
+function resolvePreviewAuthor(config: Record<string, string> | undefined): string {
+  const configured = (config?.commitAuthor ?? "").trim();
+  return configured || "N/A";
+}
+
+function typeForKindPreview(kind: "feature" | "bugfix" | "no_prd", config: Record<string, string> | undefined): string {
+  if (kind === "bugfix") return (config?.commitTypeFix ?? "").trim() || "fix";
+  if (kind === "no_prd") return (config?.commitTypeNoPrd ?? "").trim() || "chore";
+  return (config?.commitTypeFeature ?? "").trim() || "feat";
+}
+
+/** 前端预览：和后端 renderCommitMessage 保持一致的替换规则。 */
+function previewCommitMessage(input: {
+  config: Record<string, string> | undefined;
+  kind: "feature" | "bugfix" | "no_prd";
+  ticket: string;
+  title: string;
+  idLabel: string;
+}): string {
+  const template = (input.config?.commitTemplate ?? "").trim() || COMMIT_DEFAULTS.commitTemplate;
+  const values: Record<string, string> = {
+    author: resolvePreviewAuthor(input.config),
+    ticket: input.ticket.trim() || "N/A",
+    type: typeForKindPreview(input.kind, input.config),
+    title: input.title.trim() || "需求标题",
+    id: input.idLabel,
+  };
+  return template
+    .replace(/\{(author|ticket|type|title|id)\}/g, (_m, key: string) => values[key] ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function updateStepLabel(step: string): string {
   if (step === "pull") return "拉取代码...";
   if (step === "install") return "安装依赖...";
@@ -219,6 +265,9 @@ export function App() {
   const [reqMode, setReqMode] = useState<"prd" | "goal">("prd");
   const [reqPrd, setReqPrd] = useState("");
   const [reqGoal, setReqGoal] = useState("");
+  const [reqKind, setReqKind] = useState<"feature" | "bugfix" | "no_prd">("feature");
+  const [reqTicket, setReqTicket] = useState("");
+  const [reqConfig, setReqConfig] = useState<ProjectConfigView | null>(null);
   const [reqModalError, setReqModalError] = useState("");
   const [reqSubmitting, setReqSubmitting] = useState(false);
   const [reconRunning, setReconRunning] = useState(false);
@@ -987,8 +1036,26 @@ export function App() {
     setReqMode("prd");
     setReqPrd("");
     setReqGoal("");
+    // 每次打开重置类型与卡号
+    setReqKind("feature");
+    setReqTicket("");
     setReqProjectId(fallbackId ?? "");
+    if (fallbackId !== null) void loadReqConfig(fallbackId);
     setReqModalOpen(true);
+  }
+
+  /** 新建需求弹窗里切换项目时，重新加载该项目配置用于预览。 */
+  async function loadReqConfig(id: number) {
+    try {
+      const response = await fetch(`/api/projects/${id}/config`);
+      if (!response.ok) {
+        setReqConfig(null);
+        return;
+      }
+      setReqConfig((await response.json()) as ProjectConfigView);
+    } catch {
+      setReqConfig(null);
+    }
   }
 
   async function handleAddRequirement(event: FormEvent) {
@@ -1002,13 +1069,16 @@ export function App() {
       setReqModalError("请输入需求标题。");
       return;
     }
-    if (reqMode === "prd" && !reqPrd.trim()) {
-      setReqModalError("请输入 PRD 内容。");
-      return;
-    }
-    if (reqMode === "goal" && !reqGoal.trim()) {
-      setReqModalError("请填写一句话目标。");
-      return;
+    // 无 PRD 的小改动只要求标题
+    if (reqKind !== "no_prd") {
+      if (reqMode === "prd" && !reqPrd.trim()) {
+        setReqModalError("请输入 PRD 内容。");
+        return;
+      }
+      if (reqMode === "goal" && !reqGoal.trim()) {
+        setReqModalError("请填写一句话目标。");
+        return;
+      }
     }
 
     setReqSubmitting(true);
@@ -1020,8 +1090,10 @@ export function App() {
           projectId: reqProjectId,
           title: reqTitle.trim(),
           prd: reqMode === "prd" ? reqPrd.trim() : "",
-          goal: reqMode === "goal" ? reqGoal.trim() : ""
-        })
+          goal: reqMode === "goal" ? reqGoal.trim() : "",
+          kind: reqKind,
+          ticket: reqTicket.trim(),
+        }),
       });
       if (!response.ok) {
         setReqModalError(await readError(response));
@@ -2245,7 +2317,9 @@ export function App() {
                                     ? "页面已确认"
                                     : projectConfigView.sources[field.key] === "workflow"
                                       ? "来自 workflow.md"
-                                      : ""}
+                                      : projectConfigView.sources[field.key] === "default"
+                                        ? "默认值"
+                                        : ""}
                                 </span>
                               )}
                             </div>
@@ -2579,7 +2653,11 @@ export function App() {
                   id="rdw-req-project-select"
                   className="rdw-select"
                   value={reqProjectId}
-                  onChange={(event) => setReqProjectId(Number(event.target.value))}
+                  onChange={(event) => {
+                    const next = Number(event.target.value);
+                    setReqProjectId(next);
+                    void loadReqConfig(next);
+                  }}
                 >
                   {projects.map((project) => (
                     <option key={project.id} value={project.id}>
@@ -2587,6 +2665,49 @@ export function App() {
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div className="rdw-field">
+                <label className="rdw-label" htmlFor="rdw-req-kind-select">
+                  需求类型
+                </label>
+                <select
+                  id="rdw-req-kind-select"
+                  className="rdw-select"
+                  value={reqKind}
+                  onChange={(event) => setReqKind(event.target.value as "feature" | "bugfix" | "no_prd")}
+                >
+                  <option value="feature">需求开发（feature）</option>
+                  <option value="bugfix">Bug 修复（bugfix）</option>
+                  <option value="no_prd">无 PRD 小改动（no_prd）</option>
+                </select>
+              </div>
+
+              <div className="rdw-field">
+                <label className="rdw-label" htmlFor="rdw-req-ticket-input">
+                  卡号 / Story 号（可选）
+                </label>
+                <input
+                  id="rdw-req-ticket-input"
+                  type="text"
+                  className="rdw-input"
+                  value={reqTicket}
+                  onChange={(event) => setReqTicket(event.target.value)}
+                  placeholder="例如 VAQRU-117；不填用 N/A"
+                />
+              </div>
+
+              <div className="rdw-field">
+                <span className="rdw-label">提交信息预览</span>
+                <pre className="rdw-commit-preview">
+                  {previewCommitMessage({
+                    config: reqConfig?.config as unknown as Record<string, string> | undefined,
+                    kind: reqKind,
+                    ticket: reqTicket,
+                    title: reqTitle,
+                    idLabel: "<需求id>",
+                  })}
+                </pre>
               </div>
 
               <div className="rdw-field">
@@ -2626,7 +2747,9 @@ export function App() {
                 </div>
               </div>
 
-              {reqMode === "prd" ? (
+              {reqKind === "no_prd" ? (
+                <div className="rdw-hint">无 PRD 的小改动只填标题即可，系统按类型生成提交信息。</div>
+              ) : reqMode === "prd" ? (
                 <div className="rdw-field">
                   <label className="rdw-label" htmlFor="rdw-req-prd-input">
                     PRD 描述

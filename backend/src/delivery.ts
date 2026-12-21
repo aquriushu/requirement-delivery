@@ -2,6 +2,14 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { db } from "./db.ts";
+import {
+  commitSubjects,
+  describeRule,
+  findViolations,
+  normalizeKind,
+  renderCommitMessage,
+  validateCommitSubject,
+} from "./commit-message.ts";
 import { requireBaseline } from "./project-config.ts";
 import { ApiError, storePath } from "./runtime.ts";
 
@@ -24,12 +32,20 @@ function git(cwd: string, args: string[]): Promise<{ code: number; stdout: strin
 function getRequirement(id: number) {
   const row = db
     .prepare(
-      `SELECT r.id, r.project_id, r.title, r.status, p.path AS project_path
+      `SELECT r.id, r.project_id, r.title, r.status, r.kind, r.ticket, p.path AS project_path
        FROM requirements r JOIN projects p ON p.id = r.project_id
        WHERE r.id = ?`,
     )
     .get(id) as
-    | { id: number; project_id: number; title: string; status: string; project_path: string }
+    | {
+        id: number;
+        project_id: number;
+        title: string;
+        status: string;
+        kind: string | null;
+        ticket: string | null;
+        project_path: string;
+      }
     | undefined;
   if (!row) throw new ApiError(404, "需求不存在");
   return { ...row, projectPath: storePath(row.project_path) };
@@ -53,6 +69,18 @@ function setDeliveryError(requirementId: number, message: string | null) {
   db.prepare("UPDATE requirements SET delivery_error = ? WHERE id = ?").run(message, requirementId);
 }
 
+/** feature 分支相对基线的提交范围；取不到基线就返回 null，校验 HEAD。 */
+async function featureRange(worktree: string, baseline: string, branch: string): Promise<string | null> {
+  const base = baseline.trim();
+  if (base) {
+    for (const ref of [`origin/${base}`, base]) {
+      const verified = await git(worktree, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+      if (verified.code === 0 && verified.stdout.trim()) return `${ref}..${branch}`;
+    }
+  }
+  return null;
+}
+
 /** 推送当前需求的 feature 分支到远端。 */
 export async function pushFeature(requirementId: number) {
   const row = getRequirement(requirementId);
@@ -68,10 +96,26 @@ export async function pushFeature(requirementId: number) {
     throw new ApiError(400, msg);
   }
 
+  const config = await requireBaseline(row.project_id);
+  const message = renderCommitMessage({
+    config,
+    kind: normalizeKind(row.kind),
+    ticket: row.ticket,
+    title: row.title,
+    id: requirementId,
+  });
+  const selfCheck = validateCommitSubject(message, config);
+  if (!selfCheck.ok) {
+    const rule = describeRule(config);
+    const msg = `生成的提交信息不符合项目规则：\n要求模板：${rule.template}\n示例：${rule.example}\n实际：${message}`;
+    setDeliveryError(requirementId, msg);
+    throw new ApiError(400, msg);
+  }
+
   const dirty = await git(worktree, ["status", "--porcelain"]);
   if (dirty.stdout.trim()) {
     await git(worktree, ["add", "-A"]);
-    const committed = await git(worktree, ["commit", "-m", `feat: ${row.title} (#${requirementId})`]);
+    const committed = await git(worktree, ["commit", "-m", message]);
     if (committed.code !== 0) {
       const msg = committed.stderr.trim() || "提交改动失败";
       setDeliveryError(requirementId, msg);
@@ -80,6 +124,21 @@ export async function pushFeature(requirementId: number) {
   }
 
   const branch = `feature/${requirementId}`;
+  const subjects = await commitSubjects(worktree, await featureRange(worktree, config.baselineBranch, branch));
+  const violations = findViolations(subjects, config);
+  if (violations.length > 0) {
+    const rule = describeRule(config);
+    const msg = [
+      "feature 分支里有提交信息不符合项目规则，已停止推送：",
+      ...violations.map((item) => `- ${item}`),
+      "",
+      `要求模板：${rule.template}`,
+      `示例：${rule.example}`,
+    ].join("\n");
+    setDeliveryError(requirementId, msg);
+    throw new ApiError(400, msg);
+  }
+
   const pushed = await git(worktree, ["push", "-u", "origin", branch]);
   if (pushed.code !== 0) {
     const msg = pushed.stderr.trim() || "推送 feature 分支失败";

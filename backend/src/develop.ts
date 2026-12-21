@@ -10,6 +10,7 @@ import {
   writeBackToMap,
 } from "./codebase-map.ts";
 import { db } from "./db.ts";
+import { renderCommitMessage } from "./commit-message.ts";
 import { defaultExecutor, executorMissing } from "./executor.ts";
 import { effectiveConfig } from "./project-config.ts";
 import { ApiError, storePath } from "./runtime.ts";
@@ -242,7 +243,16 @@ export async function startDevelop(requirementId: number) {
   }
 
   if (mapPreparation.action !== "none") {
-    await commitMap(place.worktree, `docs: 更新代码地图（需求 #${requirementId}）`);
+    const commitConfig = await effectiveConfig(row.project_id);
+    const mapMessage = renderCommitMessage({
+      config: commitConfig,
+      kind: "feature",
+      ticket: null,
+      title: `更新代码地图（需求 #${requirementId}）`,
+      id: requirementId,
+      typeOverride: "docs",
+    });
+    await commitMap(place.worktree, mapMessage);
   }
 
   const mapRules = existsSync(join(place.worktree, "docs", "codebase-map", "INDEX.md"))

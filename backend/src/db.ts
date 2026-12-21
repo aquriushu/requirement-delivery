@@ -56,6 +56,8 @@ addColumnIfMissing("requirements", "clarify_error", "TEXT");
 addColumnIfMissing("requirements", "develop_error", "TEXT");
 addColumnIfMissing("requirements", "verify_error", "TEXT");
 addColumnIfMissing("requirements", "delivery_error", "TEXT");
+addColumnIfMissing("requirements", "kind", "TEXT NOT NULL DEFAULT 'feature'");
+addColumnIfMissing("requirements", "ticket", "TEXT");
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS questions (

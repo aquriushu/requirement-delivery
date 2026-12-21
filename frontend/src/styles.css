@@ -437,6 +437,19 @@ textarea:focus-visible {
   overflow-x: hidden;
 }
 
+.rdw-commit-preview {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--rdw-bg-subtle);
+  border: 1px solid var(--rdw-border-subtle);
+  color: var(--rdw-text);
+  font-family: var(--rdw-mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
 /* 项目接入弹窗 */
 .rdw-setup-modal {
   max-width: 720px;

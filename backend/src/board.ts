@@ -27,6 +27,8 @@ type RequirementRow = {
   status: string;
   prd: string | null;
   goal: string | null;
+  kind: string | null;
+  ticket: string | null;
   recon_state: string | null;
   recon_draft: string | null;
   recon_error: string | null;
@@ -80,24 +82,43 @@ export function deleteProject(id: number) {
   db.prepare("DELETE FROM projects WHERE id = ?").run(id);
 }
 
-export function addRequirement(projectId: number, title: string, prd: string, goal: string) {
+export function addRequirement(
+  projectId: number,
+  title: string,
+  prd: string,
+  goal: string,
+  kind: string = "feature",
+  ticket: string = "",
+) {
   const project = db.prepare("SELECT id FROM projects WHERE id = ?").get(projectId);
   if (!project) throw new ApiError(404, "项目不存在");
 
   const prdText = (prd ?? "").trim();
   const goalText = (goal ?? "").trim();
-  if (!prdText && !goalText) throw new ApiError(400, "请填写 PRD 或一句话目标");
+  // 无 PRD 的小改动只要求标题；其余类型仍需 PRD 或目标之一
+  if (kind !== "no_prd" && !prdText && !goalText) throw new ApiError(400, "请填写 PRD 或一句话目标");
 
+  const ticketText = (ticket ?? "").trim();
   const result = db
-    .prepare("INSERT INTO requirements (project_id, title, status, prd, goal) VALUES (?, ?, ?, ?, ?)")
-    .run(projectId, title.trim(), "立项", prdText || null, goalText || null);
-  return { id: Number(result.lastInsertRowid), title: title.trim(), status: "立项" };
+    .prepare(
+      "INSERT INTO requirements (project_id, title, status, prd, goal, kind, ticket) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .run(
+      projectId,
+      title.trim(),
+      "立项",
+      prdText || null,
+      goalText || null,
+      kind,
+      ticketText || null,
+    );
+  return { id: Number(result.lastInsertRowid), title: title.trim(), status: "立项", kind, ticket: ticketText };
 }
 
 export function requirementDetail(id: number) {
   const row = db
     .prepare(
-      `SELECT r.id, r.project_id, r.title, r.status, r.prd, r.goal,
+      `SELECT r.id, r.project_id, r.title, r.status, r.prd, r.goal, r.kind, r.ticket,
               r.recon_state, r.recon_draft, r.recon_error,
               r.clarify_state, r.clarify_error, r.decision_mode, r.develop_error, r.verify_error, r.delivery_error,
               p.name AS project_name
@@ -115,6 +136,8 @@ export function requirementDetail(id: number) {
     status: row.status,
     prd: row.prd ?? "",
     goal: row.goal ?? "",
+    kind: row.kind ?? "feature",
+    ticket: row.ticket ?? "",
     reconState: row.recon_state ?? "",
     reconDraft: row.recon_draft ?? "",
     reconError: row.recon_error ?? "",

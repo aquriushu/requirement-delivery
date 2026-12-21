@@ -11,7 +11,13 @@ export type WorkflowConfig = {
   releasePath: string;
   featurePattern: string;
   mergeMode: string;
-  commitFormat: string;
+  /** 提交信息模板，支持 {author} {ticket} {type} {title} {id}。 */
+  commitTemplate: string;
+  commitAuthor: string;
+  commitTypeFeature: string;
+  commitTypeFix: string;
+  commitTypeNoPrd: string;
+  commitAllowedTypes: string;
   verifyCommands: string;
   allowLocalStart: string;
   startCommand: string;
@@ -50,12 +56,46 @@ export const CONFIG_FIELDS: ConfigField[] = [
   { key: "remoteUrl", label: "远程仓库地址", kind: "text", hint: "推送 feature 用的 origin" },
   { key: "releasePath", label: "发版路径", kind: "text", hint: "哪条分支合到哪条分支，要不要打 tag" },
   { key: "featurePattern", label: "feature 命名规则", kind: "text", hint: "默认 feature/<需求id>" },
-  { key: "commitFormat", label: "提交信息格式", kind: "text", hint: "提交时套用的格式" },
+  { key: "commitTemplate", label: "提交信息模板", kind: "text", hint: "占位符：{author} {ticket} {type} {title} {id}" },
+  { key: "commitAuthor", label: "提交人姓名", kind: "text", hint: "默认取项目 git config user.name" },
+  { key: "commitTypeFeature", label: "需求开发类型", kind: "text", hint: "需求开发用的 type，默认 feat" },
+  { key: "commitTypeFix", label: "Bug 修复类型", kind: "text", hint: "Bug 修复用的 type，默认 fix" },
+  { key: "commitTypeNoPrd", label: "无 PRD 小改动类型", kind: "text", hint: "无 PRD 小改动用的 type，默认 chore" },
+  { key: "commitAllowedTypes", label: "允许的提交类型", kind: "text", hint: "逗号分隔，校验时限定 type" },
   { key: "verifyCommands", label: "推送前必跑命令", kind: "text", hint: "一行一条，本地验证按顺序跑" },
   { key: "allowLocalStart", label: "能否本地启动", kind: "text", hint: "填「能」或「不能」" },
   { key: "startCommand", label: "启动命令", kind: "text", hint: "端口用 {port} 占位" },
   { key: "deployPipeline", label: "部署 pipeline", kind: "text", hint: "自动部署用的 pipeline 名" },
 ];
+
+/** 提交规则的默认值。没保存也没从 workflow.md 读到时用它，并标记来源为 default。 */
+export const COMMIT_DEFAULTS: Record<string, string> = {
+  commitTemplate: "[{author}] #{ticket} {type}: {title}",
+  commitAuthor: "",
+  commitTypeFeature: "feat",
+  commitTypeFix: "fix",
+  commitTypeNoPrd: "chore",
+  commitAllowedTypes: "feat,fix,refactor,chore,docs,test,style",
+};
+
+export const DEFAULT_CONFIG: WorkflowConfig = {
+  remoteUrl: "",
+  baselineBranch: "",
+  verifyBranch: "",
+  releasePath: "",
+  featurePattern: "",
+  mergeMode: "",
+  commitTemplate: COMMIT_DEFAULTS.commitTemplate,
+  commitAuthor: "",
+  commitTypeFeature: COMMIT_DEFAULTS.commitTypeFeature,
+  commitTypeFix: COMMIT_DEFAULTS.commitTypeFix,
+  commitTypeNoPrd: COMMIT_DEFAULTS.commitTypeNoPrd,
+  commitAllowedTypes: COMMIT_DEFAULTS.commitAllowedTypes,
+  verifyCommands: "",
+  allowLocalStart: "",
+  startCommand: "",
+  deployPipeline: "",
+};
 
 const EMPTY: WorkflowConfig = {
   remoteUrl: "",
@@ -64,7 +104,12 @@ const EMPTY: WorkflowConfig = {
   releasePath: "",
   featurePattern: "",
   mergeMode: "",
-  commitFormat: "",
+  commitTemplate: "",
+  commitAuthor: "",
+  commitTypeFeature: "",
+  commitTypeFix: "",
+  commitTypeNoPrd: "",
+  commitAllowedTypes: "",
   verifyCommands: "",
   allowLocalStart: "",
   startCommand: "",
@@ -79,7 +124,12 @@ const ALIASES: Record<keyof WorkflowConfig, string[]> = {
   releasePath: ["发版路径", "发版"],
   featurePattern: ["feature 分支命名规则", "feature 命名规则", "feature 分支命名", "分支命名规则"],
   mergeMode: ["合并方式"],
-  commitFormat: ["提交信息格式", "提交格式"],
+  commitTemplate: ["提交信息模板", "提交模板", "提交信息格式", "提交格式"],
+  commitAuthor: ["提交人姓名", "提交人", "提交作者"],
+  commitTypeFeature: ["需求开发类型", "需求类型"],
+  commitTypeFix: ["Bug 修复类型", "Bug 类型"],
+  commitTypeNoPrd: ["无 PRD 小改动类型", "无PRD类型"],
+  commitAllowedTypes: ["允许的提交类型", "提交类型白名单"],
   verifyCommands: ["推送前本地必须跑通的命令", "推送前必跑命令", "本地必须跑通的命令"],
   allowLocalStart: ["能否在本地启动并验证功能", "能否在本地启动", "能否本地启动"],
   startCommand: ["启动命令"],
@@ -208,29 +258,46 @@ export type ProjectConfigView = {
   branches: string[];
   config: WorkflowConfig;
   /** 每一项的实际来源，用于页面提示。 */
-  sources: Record<string, "saved" | "workflow" | "missing">;
+  sources: Record<string, "saved" | "workflow" | "default" | "missing">;
   missing: string[];
   /** 基线分支和验证分支都确认了才能开工。 */
   ready: boolean;
 };
+
+/** 提交规则的默认值来源：commitAuthor 缺省时取项目 git config user.name。 */
+function commitDefaultFor(key: string, gitUserName: string): string {
+  if (key === "commitAuthor") return gitUserName;
+  return COMMIT_DEFAULTS[key] ?? "";
+}
+
+async function gitUserName(projectPath: string): Promise<string> {
+  const result = await git(projectPath, ["config", "user.name"]);
+  return result.code === 0 ? result.stdout.trim() : "";
+}
 
 export async function projectConfig(id: number): Promise<ProjectConfigView> {
   const row = getProjectRow(id);
   const projectPath = storePath(row.path);
   const parsed = parseWorkflowFile(projectPath);
   const saved = savedConfig(row);
+  const fallbackAuthor = await gitUserName(projectPath);
 
   const config = { ...EMPTY };
-  const sources: Record<string, "saved" | "workflow" | "missing"> = {};
+  const sources: Record<string, "saved" | "workflow" | "default" | "missing"> = {};
   for (const field of CONFIG_FIELDS) {
     const fromDb = (saved[field.key] ?? "").trim();
     const fromFile = (parsed[field.key] ?? "").trim();
+    const fallback = commitDefaultFor(field.key, fallbackAuthor);
     if (fromDb) {
       config[field.key] = fromDb;
       sources[field.key] = "saved";
     } else if (fromFile) {
       config[field.key] = fromFile;
       sources[field.key] = "workflow";
+    } else if (fallback) {
+      // 提交规则有项目级默认值，不算缺失
+      config[field.key] = fallback;
+      sources[field.key] = "default";
     } else {
       config[field.key] = "";
       sources[field.key] = "missing";

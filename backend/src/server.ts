@@ -12,6 +12,7 @@ import {
   requirementDetail,
 } from "./board.ts";
 import { pickFolder, warmWindowsPicker } from "./folder-picker.ts";
+import { normalizeKind } from "./commit-message.ts";
 import { projectConfig, saveProjectConfig } from "./project-config.ts";
 import { executorStatus, setSelectedExecutor } from "./executor.ts";
 import { startRecon } from "./recon.ts";
@@ -98,10 +99,24 @@ app.put("/api/projects/:id/config", async (request) => {
 });
 
 app.post("/api/requirements", async (request) => {
-  const body = request.body as { projectId?: number; title?: string; prd?: string; goal?: string };
+  const body = request.body as {
+    projectId?: number;
+    title?: string;
+    prd?: string;
+    goal?: string;
+    kind?: string;
+    ticket?: string;
+  };
   if (!body?.projectId) throw new ApiError(400, "请选择所属项目");
   if (!body?.title?.trim()) throw new ApiError(400, "请填写需求标题");
-  return addRequirement(Number(body.projectId), body.title, body.prd ?? "", body.goal ?? "");
+  return addRequirement(
+    Number(body.projectId),
+    body.title,
+    body.prd ?? "",
+    body.goal ?? "",
+    normalizeKind(body.kind),
+    body.ticket ?? "",
+  );
 });
 
 app.get("/api/requirements/:id", async (request) => {
