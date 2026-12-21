@@ -121,7 +121,7 @@ function buildNodes(config: FlowConfig): FlowNode[] {
       ...centered("resolve", conflictY + decisionH / 2 - NODE_H / 2, SIDE_W, NODE_H, SIDE),
       kind: "step",
       title: "临时分支解冲突",
-      detail: "修复后回到开发/修复",
+      detail: "临时分支先合回验证分支，feature 再合入",
     },
     {
       ...centered("otherfix", liveY + decisionH / 2 - NODE_H / 2, SIDE_W, NODE_H, SIDE),

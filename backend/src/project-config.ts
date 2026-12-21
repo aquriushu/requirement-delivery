@@ -38,7 +38,8 @@ export function isInvalidBranchName(value: string): boolean {
   if (/^git@/i.test(text)) return true;
   if (/\.git$/i.test(text)) return true;
   if (text.includes("@") && text.includes(":")) return true;
-  if (/[\\/]/.test(text)) return true;
+  // 反斜杠不是分支名的一部分；斜杠是合法的（feature/xxx、release/1.0）
+  if (text.includes("\\")) return true;
   return false;
 }
 

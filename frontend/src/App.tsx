@@ -148,7 +148,8 @@ function isInvalidBranchName(value: string): boolean {
   if (/^git@/i.test(text)) return true;
   if (/\.git$/i.test(text)) return true;
   if (text.includes("@") && text.includes(":")) return true;
-  if (/[\\/]/.test(text)) return true;
+  // 反斜杠不是分支名的一部分；斜杠是合法的（feature/xxx、release/1.0）
+  if (text.includes("\\")) return true;
   return false;
 }
 
@@ -250,6 +251,7 @@ export function App() {
   const [editValue, setEditValue] = useState("");
   const [configError, setConfigError] = useState("");
   const [configSaving, setConfigSaving] = useState(false);
+  const [optionalOpen, setOptionalOpen] = useState(false);
   // 项目接入弹窗
   const [setupOpen, setSetupOpen] = useState(false);
   const [setupProjectId, setSetupProjectId] = useState<number | null>(null);
@@ -918,8 +920,13 @@ export function App() {
       setSelectedReqId(null);
       setDetail(null);
       showToast(`已打开项目「${created.name}」`);
-      // 新项目立即读取配置并弹接入确认，标题带项目名
-      await loadProjectConfig(created.id, { openSetupIfNotReady: true });
+      // 新项目一律强制确认接入流程，同时清掉上一个项目的配置视图
+      setProjectConfigView(null);
+      setSetupOpen(false);
+      setSetupView(null);
+      setSetupProjectId(null);
+      setupDismissedRef.current.delete(created.id);
+      await loadProjectConfig(created.id, { forceSetup: true });
     } catch {
       setProjectModalError("网络错误，打开项目失败。");
     } finally {
@@ -1041,11 +1048,22 @@ export function App() {
     setSelectedProjectId(id);
     setSelectedReqId(null);
     setDetail(null);
-    void loadProjectConfig(id);
+    // 切项目时先清掉上一个项目的配置和弹窗，避免串项目
+    setProjectConfigView(null);
+    setSetupOpen(false);
+    setSetupView(null);
+    setSetupProjectId(null);
+    setEditingField("");
+    setEditValue("");
+    setConfigError("");
+    void loadProjectConfig(id, { openSetupIfNotReady: true });
   }
 
   /** 只认最后一次请求，切换项目时旧响应直接丢弃。 */
-  async function loadProjectConfig(id: number, options?: { openSetupIfNotReady?: boolean }) {
+  async function loadProjectConfig(
+    id: number,
+    options?: { openSetupIfNotReady?: boolean; forceSetup?: boolean },
+  ) {
     const token = ++configRequestRef.current;
     try {
       const response = await fetch(`/api/projects/${id}/config`);
@@ -1057,6 +1075,10 @@ export function App() {
       const data = (await response.json()) as ProjectConfigView;
       if (token !== configRequestRef.current) return;
       setProjectConfigView(data);
+      if (options?.forceSetup) {
+        openSetupModal(data);
+        return;
+      }
       if (options?.openSetupIfNotReady && !data.ready && !setupDismissedRef.current.has(id)) {
         openSetupModal(data);
       }
@@ -2103,120 +2125,169 @@ export function App() {
                         基线分支以项目配置为准，原始目录当前分支不影响。缺失项点击即可补。
                       </div>
                     </div>
-                    {projectConfigView.ready ? (
-                      <span className="rdw-config-ok">配置已确认</span>
-                    ) : (
-                      <span className="rdw-config-missing-tag">⚠️ 基线分支未确认，不能开工</span>
-                    )}
+                    <div className="rdw-config-head-actions">
+                      {projectConfigView.ready ? (
+                        <span className="rdw-config-ok">配置已确认</span>
+                      ) : (
+                        <span className="rdw-config-missing-tag">⚠️ 基线/验证分支未确认，不能开工</span>
+                      )}
+                      <button
+                        type="button"
+                        className="rdw-btn-secondary"
+                        onClick={() => openSetupModal(projectConfigView)}
+                      >
+                        编辑接入流程
+                      </button>
+                    </div>
                   </div>
 
-                  <ProjectFlow
-                    config={projectConfigView.config as never}
-                    missing={projectConfigView.missing}
-                    onPickField={openConfigField}
-                  />
-
                   <div className="rdw-config-table">
-                    {CONFIG_FIELDS.map((field) => {
-                      const value = String(projectConfigView.config[field.key] ?? "").trim();
-                      const isMissing = !value;
-                      const isEditing = editingField === field.key;
-                      return (
-                        <div key={field.key} className={`rdw-config-row${isMissing ? " rdw-config-row-missing" : ""}`}>
-                          <div className="rdw-config-label">
-                            <span>{field.label}</span>
-                            <span className="rdw-config-hint-text">{field.hint}</span>
-                          </div>
-                          <div className="rdw-config-value">
-                            {isEditing ? (
-                              field.kind === "branch" ? (
-                                <>
+                    {(() => {
+                      const requiredKeys = ["baselineBranch", "verifyBranch"];
+                      const requiredFields = CONFIG_FIELDS.filter((field) => requiredKeys.includes(field.key));
+                      const optionalFields = CONFIG_FIELDS.filter((field) => !requiredKeys.includes(field.key));
+
+                      const renderRow = (field: ConfigFieldMeta, required: boolean) => {
+                        const value = String(projectConfigView.config[field.key] ?? "").trim();
+                        const isMissing = !value;
+                        const isEditing = editingField === field.key;
+                        const rowMissing = required && isMissing;
+                        return (
+                          <div
+                            key={field.key}
+                            className={`rdw-config-row${rowMissing ? " rdw-config-row-missing" : ""}`}
+                          >
+                            <div className="rdw-config-label">
+                              <span>
+                                {field.label}
+                                {required ? "" : "（可选）"}
+                              </span>
+                              <span className="rdw-config-hint-text">{field.hint}</span>
+                            </div>
+                            <div className="rdw-config-value">
+                              {isEditing ? (
+                                field.kind === "branch" ? (
+                                  <>
+                                    <input
+                                      type="text"
+                                      className="rdw-input"
+                                      value={editValue}
+                                      onChange={(event) => setEditValue(event.target.value)}
+                                      placeholder="填分支名，例如 master、test、stag（不要填仓库地址）"
+                                    />
+                                    {isInvalidBranchName(editValue) ? (
+                                      <div className="rdw-field-error">{BRANCH_HINT}</div>
+                                    ) : null}
+                                  </>
+                                ) : field.kind === "merge" ? (
+                                  <div className="rdw-seg" role="group" aria-label={field.label}>
+                                    <button
+                                      type="button"
+                                      className="rdw-seg-btn"
+                                      aria-pressed={editValue === "直接 merge"}
+                                      onClick={() => setEditValue("直接 merge")}
+                                    >
+                                      直接 merge
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="rdw-seg-btn"
+                                      aria-pressed={editValue === "提 MR"}
+                                      onClick={() => setEditValue("提 MR")}
+                                    >
+                                      提 MR
+                                    </button>
+                                  </div>
+                                ) : (
                                   <input
                                     type="text"
                                     className="rdw-input"
                                     value={editValue}
                                     onChange={(event) => setEditValue(event.target.value)}
-                                    placeholder="填分支名，例如 master、test、stag（不要填仓库地址）"
+                                    placeholder={field.hint}
                                   />
-                                  {isInvalidBranchName(editValue) ? (
-                                    <div className="rdw-field-error">{BRANCH_HINT}</div>
-                                  ) : null}
-                                </>
-                              ) : field.kind === "merge" ? (
-                                <div className="rdw-seg" role="group" aria-label={field.label}>
-                                  <button
-                                    type="button"
-                                    className="rdw-seg-btn"
-                                    aria-pressed={editValue === "直接 merge"}
-                                    onClick={() => setEditValue("直接 merge")}
-                                  >
-                                    直接 merge
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="rdw-seg-btn"
-                                    aria-pressed={editValue === "提 MR"}
-                                    onClick={() => setEditValue("提 MR")}
-                                  >
-                                    提 MR
-                                  </button>
-                                </div>
+                                )
                               ) : (
-                                <input
-                                  type="text"
-                                  className="rdw-input"
-                                  value={editValue}
-                                  onChange={(event) => setEditValue(event.target.value)}
-                                  placeholder={field.hint}
-                                />
-                              )
-                            ) : (
-                              <button
-                                type="button"
-                                className="rdw-config-pick"
-                                onClick={() => openConfigField(field.key)}
-                              >
-                                {isMissing ? "⚠️ 缺失" : value}
-                              </button>
-                            )}
-                          </div>
-                          <div className="rdw-config-actions">
-                            {isEditing ? (
-                              <>
                                 <button
                                   type="button"
-                                  className="rdw-btn-primary"
-                                  disabled={configSaving || (field.kind === "branch" && isInvalidBranchName(editValue))}
-                                  onClick={() => void saveConfigField(field.key, editValue)}
+                                  className={`rdw-config-pick${!required && isMissing ? " rdw-config-pick-optional" : ""}`}
+                                  onClick={() => openConfigField(field.key)}
                                 >
-                                  {configSaving ? "保存中..." : "保存"}
+                                  {rowMissing ? "⚠️ 缺失" : isMissing ? "未配置（可选）" : value}
                                 </button>
-                                <button
-                                  type="button"
-                                  className="rdw-btn-secondary"
-                                  onClick={() => {
-                                    setEditingField("");
-                                    setEditValue("");
-                                  }}
-                                >
-                                  取消
-                                </button>
-                              </>
-                            ) : (
-                              <span className="rdw-config-source">
-                                {projectConfigView.sources[field.key] === "saved"
-                                  ? "页面已确认"
-                                  : projectConfigView.sources[field.key] === "workflow"
-                                    ? "来自 workflow.md"
-                                    : ""}
-                              </span>
-                            )}
+                              )}
+                            </div>
+                            <div className="rdw-config-actions">
+                              {isEditing ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="rdw-btn-primary"
+                                    disabled={configSaving || (field.kind === "branch" && isInvalidBranchName(editValue))}
+                                    onClick={() => void saveConfigField(field.key, editValue)}
+                                  >
+                                    {configSaving ? "保存中..." : "保存"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="rdw-btn-secondary"
+                                    onClick={() => {
+                                      setEditingField("");
+                                      setEditValue("");
+                                    }}
+                                  >
+                                    取消
+                                  </button>
+                                </>
+                              ) : (
+                                <span className="rdw-config-source">
+                                  {projectConfigView.sources[field.key] === "saved"
+                                    ? "页面已确认"
+                                    : projectConfigView.sources[field.key] === "workflow"
+                                      ? "来自 workflow.md"
+                                      : ""}
+                                </span>
+                              )}
+                            </div>
                           </div>
-                        </div>
+                        );
+                      };
+
+                      const editingOptional = optionalFields.some((field) => field.key === editingField);
+                      const showOptional = optionalOpen || editingOptional;
+
+                      return (
+                        <>
+                          {requiredFields.map((field) => renderRow(field, true))}
+                          <div className="rdw-config-toggle-row">
+                            <button
+                              type="button"
+                              className="rdw-config-toggle"
+                              aria-expanded={showOptional}
+                              onClick={() => setOptionalOpen((prev) => !prev)}
+                            >
+                              {showOptional
+                                ? "收起可选配置"
+                                : `展开可选配置（${optionalFields.length} 项）`}
+                            </button>
+                          </div>
+                          {showOptional ? optionalFields.map((field) => renderRow(field, false)) : null}
+                        </>
                       );
-                    })}
+                    })()}
                   </div>
                   {configError ? <div className="rdw-inline-error">{configError}</div> : null}
+
+                  <div className="rdw-config-flow">
+                    <div className="rdw-config-flow-title">项目研发流程图（按上方配置实时更新）</div>
+                    <ProjectFlow
+                      config={projectConfigView.config as never}
+                      missing={projectConfigView.missing.filter(
+                        (key) => key === "baselineBranch" || key === "verifyBranch",
+                      )}
+                      onPickField={openConfigField}
+                    />
+                  </div>
                 </section>
               ) : null}
 

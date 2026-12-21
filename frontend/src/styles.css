@@ -393,6 +393,50 @@ textarea:focus-visible {
   text-decoration: underline;
 }
 
+.rdw-config-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.rdw-config-toggle-row {
+  padding: 8px 0 4px;
+  border-bottom: 1px solid var(--rdw-border-subtle);
+}
+
+.rdw-config-toggle {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--rdw-accent-text);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.rdw-config-pick-optional {
+  color: var(--rdw-text-muted);
+}
+
+.rdw-config-flow {
+  margin-top: 14px;
+}
+
+.rdw-config-flow-title {
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--rdw-text-muted);
+}
+
+.rdw-config-flow .rdw-flow-wrap {
+  max-height: 360px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
 /* 项目接入弹窗 */
 .rdw-setup-modal {
   max-width: 720px;
