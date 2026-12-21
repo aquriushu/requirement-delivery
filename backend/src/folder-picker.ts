@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { ApiError } from "./runtime.ts";
@@ -12,6 +12,8 @@ const run = promisify(execFile);
  * 必须 STA，否则 COM 调用会失败；这里由 powershell -Sta 保证。
  */
 const WINDOWS_SCRIPT = `$ErrorActionPreference = 'Stop'
+Set-Location $env:USERPROFILE
+[Environment]::CurrentDirectory = $env:USERPROFILE
 $code = @'
 using System;
 using System.Runtime.InteropServices;
@@ -22,6 +24,16 @@ public static class FolderPicker
     private const uint FOS_FORCEFILESYSTEM = 0x00000040;
     private const uint FOS_PATHMUSTEXIST = 0x00000800;
     private const uint SIGDN_FILESYSPATH = 0x80058000;
+
+    // 固定 GUID，让「上次位置」的持久化独立于 powershell.exe
+    private static readonly Guid ClientGuid = new Guid("6F1C9A1E-8F3B-4C2D-9E7A-B5D4C3A29108");
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+    private static extern void SHCreateItemFromParsingName(
+        [MarshalAs(UnmanagedType.LPWStr)] string pszPath,
+        IntPtr pbc,
+        ref Guid riid,
+        [MarshalAs(UnmanagedType.Interface)] out IShellItem ppv);
 
     [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
     private class FileOpenDialogRCW { }
@@ -82,6 +94,21 @@ public static class FolderPicker
         dialog.GetOptions(out options);
         dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
         dialog.SetTitle(title);
+
+        // 固定 ClientGuid，让「上次位置」不继承 powershell.exe 的目录状态
+        Guid clientGuid = ClientGuid;
+        dialog.SetClientGuid(ref clientGuid);
+
+        // 首次打开落在用户主目录；之后由系统记住上次选过的目录
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrEmpty(home))
+        {
+            Guid iid = typeof(IShellItem).GUID;
+            IShellItem folder;
+            SHCreateItemFromParsingName(home, IntPtr.Zero, ref iid, out folder);
+            dialog.SetDefaultFolder(folder);
+        }
+
         int hr = dialog.Show(IntPtr.Zero);
         if (hr != 0) return null;
         IShellItem item;
@@ -120,7 +147,7 @@ export async function pickFolder(): Promise<string> {
             "-File",
             scriptPath,
           ],
-          { windowsHide: true },
+          { windowsHide: true, cwd: homedir() },
         );
         return clean(stdout);
       } finally {
