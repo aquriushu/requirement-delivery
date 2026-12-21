@@ -29,9 +29,15 @@ export type Executor = {
   run(options: RunOptions): Promise<RunResult>;
 };
 
+const missingText: Record<string, string> = {
+  cursor: "没有找到 cursor-agent。请先安装并登录，或在页面上改选其他执行器。",
+  omp: "没有找到 omp。请先安装并登录 Oh My Pi，或在页面上改选其他执行器。",
+  claude: "没有找到 claude。请先安装并登录 Claude Code，或在页面上改选其他执行器。",
+  codex: "没有找到 codex。请先安装并登录 Codex，或在页面上改选其他执行器。",
+};
+
 export function executorMissing(id: string): string {
-  if (id === "omp") return "没有找到 omp。请先安装并登录 Oh My Pi，或在页面上改选 Cursor。";
-  return "没有找到 cursor-agent。请先在终端运行 cursor-agent login 完成登录，或在页面上改选 Oh My Pi。";
+  return missingText[id] ?? "没有找到可用的执行器。请在页面上改选其他执行器。";
 }
 
 /** 空目录。调用方不想让模型读业务项目时用它当工作区。 */
@@ -65,13 +71,31 @@ function findCursorAgent(): string | null {
   return null;
 }
 
-function findOmp(): string | null {
-  const candidates = [join(homedir(), ".local", "bin", "omp")];
-  if (process.env.LOCALAPPDATA) candidates.push(join(process.env.LOCALAPPDATA, "omp", "omp.exe"));
-  for (const candidate of candidates) {
+function findNamed(name: string, extras: string[]): string | null {
+  for (const candidate of extras) {
     if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
   }
-  return findOnPath("omp");
+  return findOnPath(name);
+}
+
+function findOmp(): string | null {
+  const extras = [join(homedir(), ".local", "bin", "omp")];
+  if (process.env.LOCALAPPDATA) extras.push(join(process.env.LOCALAPPDATA, "omp", "omp.exe"));
+  return findNamed("omp", extras);
+}
+
+function findClaude(): string | null {
+  return findNamed("claude", [
+    join(homedir(), ".local", "bin", "claude"),
+    join(homedir(), ".claude", "local", "claude"),
+  ]);
+}
+
+function findCodex(): string | null {
+  return findNamed("codex", [
+    join(homedir(), ".local", "bin", "codex"),
+    join(homedir(), ".codex", "bin", "codex"),
+  ]);
 }
 
 /** 从 cursor-agent 的 JSON 输出里取最终文本。 */
@@ -269,7 +293,148 @@ const omp: Executor = {
   },
 };
 
-const executors: Executor[] = [cursor, omp];
+/** Claude Code 的 json 输出是一整段，result 为最终文本。 */
+function extractClaudeResult(output: string): { text: string; isError: boolean } {
+  const chunks = [output.trim()];
+  for (const line of output.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) chunks.push(trimmed);
+  }
+  let text = "";
+  let isError = false;
+  for (const chunk of chunks) {
+    if (!chunk.startsWith("{")) continue;
+    try {
+      const event = JSON.parse(chunk) as { result?: unknown; is_error?: boolean };
+      if (typeof event.result !== "string" || !event.result.trim()) continue;
+      text = event.result;
+      isError = event.is_error === true;
+    } catch {
+      // 多行 JSON 留到整段再解析
+    }
+  }
+  return { text, isError };
+}
+
+/** 从 codex exec --json 的事件流里取最后一条助手文本。 */
+function extractCodexResult(output: string): string {
+  let text = "";
+  for (const line of output.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      const event = JSON.parse(trimmed) as { type?: string; item?: { type?: string; text?: string } };
+      if (event.type === "item.completed" && event.item?.type === "agent_message" && event.item.text?.trim()) {
+        text = event.item.text;
+      }
+    } catch {
+      // 非 JSON 行直接忽略
+    }
+  }
+  return text;
+}
+
+function runProcess(
+  command: string,
+  args: string[],
+  prompt: string,
+  workspace: string,
+  timeoutMs: number,
+  outputFile: string | undefined,
+  interpret: (
+    stdout: string,
+    stderr: string,
+    code: number | null,
+    signal: NodeJS.Signals | null,
+    timedOut: boolean,
+  ) => RunResult,
+): Promise<RunResult> {
+  if (outputFile) {
+    mkdirSync(dirname(outputFile), { recursive: true });
+    writeFileSync(outputFile, "");
+  }
+  const shell = process.platform === "win32" && /\.(cmd|bat)$/i.test(command);
+  return new Promise((resolve) => {
+    const child = spawn(command, args, { cwd: workspace, env: process.env, windowsHide: true, shell });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    let timedOut = false;
+    const finish = (result: RunResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeoutMs);
+    child.stdout.on("data", (chunk: Buffer) => {
+      const piece = chunk.toString("utf8");
+      stdout += piece;
+      if (outputFile) appendFileSync(outputFile, piece);
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", (error) => finish({ ok: false, text: stdout, error: error.message }));
+    child.on("close", (code, signal) => finish(interpret(stdout, stderr, code, signal, timedOut)));
+    child.stdin.end(prompt);
+  });
+}
+
+function stopped(stderr: string, code: number | null, signal: NodeJS.Signals | null): string {
+  return stderr.trim() || (signal ? `被信号 ${signal} 终止` : `退出码 ${code}`);
+}
+
+/**
+ * 提示词走 stdin。只读用 plan，避免改文件。可写跳过确认，否则没有界面时会停住。
+ */
+const claude: Executor = {
+  id: "claude",
+  label: "Claude Code",
+  command: findClaude,
+  run({ prompt, workspace, mode = "plan", timeoutMs = 20 * 60 * 1000, outputFile }) {
+    const command = findClaude();
+    if (!command) return Promise.resolve({ ok: false, text: "", error: executorMissing("claude") });
+    const args = ["-p", "--output-format", "json"];
+    if (mode === "write") args.push("--dangerously-skip-permissions");
+    else args.push("--permission-mode", "plan");
+    return runProcess(command, args, prompt, workspace, timeoutMs, outputFile, (stdout, stderr, code, signal, timedOut) => {
+      const parsed = extractClaudeResult(stdout);
+      if (timedOut) return { ok: false, text: parsed.text, error: "执行超时，已终止" };
+      if (code !== 0) return { ok: false, text: parsed.text, error: stopped(stderr, code, signal) };
+      if (parsed.isError || !parsed.text.trim()) {
+        return { ok: false, text: parsed.text || stdout, error: parsed.text.trim() || stderr.trim() || "没有拿到输出" };
+      }
+      return { ok: true, text: parsed.text };
+    });
+  },
+};
+
+/**
+ * 提示词用 `-` 从 stdin 读入。只读沙箱不能改文件，可写只允许改当前工作区。
+ */
+const codex: Executor = {
+  id: "codex",
+  label: "Codex",
+  command: findCodex,
+  run({ prompt, workspace, mode = "plan", timeoutMs = 20 * 60 * 1000, outputFile }) {
+    const command = findCodex();
+    if (!command) return Promise.resolve({ ok: false, text: "", error: executorMissing("codex") });
+    const args = ["exec", "--json", "--cd", workspace, "--sandbox", mode === "write" ? "workspace-write" : "read-only", "-"];
+    return runProcess(command, args, prompt, workspace, timeoutMs, outputFile, (stdout, stderr, code, signal, timedOut) => {
+      const text = extractCodexResult(stdout);
+      if (timedOut) return { ok: false, text, error: "执行超时，已终止" };
+      if (code !== 0) return { ok: false, text, error: stopped(stderr, code, signal) };
+      if (!text.trim()) return { ok: false, text: stdout, error: stderr.trim() || "没有拿到输出" };
+      return { ok: true, text };
+    });
+  },
+};
+
+const executors: Executor[] = [cursor, claude, codex, omp];
 
 export function getExecutor(id: string): Executor {
   const found = executors.find((item) => item.id === id);
