@@ -8,6 +8,8 @@ foreach ($legacy in @("backend\node_modules", "frontend\node_modules")) {
 }
 Push-Location $Root
 npm install
+$installCode = $LASTEXITCODE
+if ($installCode -ne 0) { Pop-Location; Write-Error "安装依赖失败"; exit 1 }
 Start-Process -FilePath "node.exe" -ArgumentList "--experimental-strip-types","src/server.ts" -WorkingDirectory (Join-Path $Root "backend")
 npm run dev
 Pop-Location

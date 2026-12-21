@@ -46,14 +46,18 @@ if (-not (Test-Path (Join-Path $Root "node_modules"))) {
     Write-Host "正在安装依赖（只做一次）..."
     Push-Location $Root
     npm install
+    $installCode = $LASTEXITCODE
     Pop-Location
+    if ($installCode -ne 0) { Write-Error "安装依赖失败"; exit 1 }
 }
 
 if (-not (Test-Path (Join-Path $Root "frontend\dist\index.html"))) {
     Write-Host "正在构建前端页面（只做一次）..."
     Push-Location $Root
     npm run build
+    $buildCode = $LASTEXITCODE
     Pop-Location
+    if ($buildCode -ne 0) { Write-Error "构建前端失败"; exit 1 }
 }
 
 $startArgs = @{
