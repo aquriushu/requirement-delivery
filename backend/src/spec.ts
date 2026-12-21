@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { requirementDir, writeStepFile, writeStepInput, writeStepOutput } from "./artifacts.ts";
 import { db } from "./db.ts";
 import { blankWorkspace, defaultExecutor, executorMissing } from "./executor.ts";
+import { requireBaselineForRequirement } from "./project-config.ts";
 import { ApiError, storePath } from "./runtime.ts";
 
 type RequirementRow = {
@@ -146,6 +147,7 @@ export function unwrap(text: string): string {
 
 export async function generateSpec(requirementId: number) {
   const row = getRequirement(requirementId);
+  await requireBaselineForRequirement(requirementId);
   const executor = defaultExecutor();
   if (!executor.command()) {
     throw new ApiError(400, executorMissing(executor.id));

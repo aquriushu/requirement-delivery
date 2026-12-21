@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { requirementDir, writeStepInput, writeStepOutput } from "./artifacts.ts";
 import { db } from "./db.ts";
 import { defaultExecutor, executorMissing } from "./executor.ts";
+import { requireBaselineForRequirement } from "./project-config.ts";
 import { ApiError, storePath } from "./runtime.ts";
 
 /** 决策强度：决定 agent 把边界情况归给自己还是交给人。 */
@@ -120,6 +121,7 @@ const VALID_AUTHORITIES = new Set(["upstream", "project_evidence", "agent_author
 
 export async function startClarify(requirementId: number) {
   const row = getRequirement(requirementId);
+  await requireBaselineForRequirement(requirementId);
   const executor = defaultExecutor();
   if (!executor.command()) {
     throw new ApiError(400, executorMissing(executor.id));

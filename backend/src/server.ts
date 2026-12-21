@@ -12,6 +12,7 @@ import {
   requirementDetail,
 } from "./board.ts";
 import { pickFolder } from "./folder-picker.ts";
+import { projectConfig, saveProjectConfig } from "./project-config.ts";
 import { executorStatus, setSelectedExecutor } from "./executor.ts";
 import { startRecon } from "./recon.ts";
 import {
@@ -84,6 +85,16 @@ app.post("/api/projects", async (request, reply) => {
 app.delete("/api/projects/:id", async (request) => {
   deleteProject(Number((request.params as { id: string }).id));
   return { ok: true };
+});
+
+app.get("/api/projects/:id/config", async (request) => {
+  return projectConfig(Number((request.params as { id: string }).id));
+});
+
+app.put("/api/projects/:id/config", async (request) => {
+  const id = Number((request.params as { id: string }).id);
+  const body = (request.body as Partial<Record<string, string>> | undefined) ?? {};
+  return saveProjectConfig(id, body as never);
 });
 
 app.post("/api/requirements", async (request) => {

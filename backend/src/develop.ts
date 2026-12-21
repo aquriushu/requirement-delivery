@@ -1,9 +1,10 @@
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, realpathSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { requirementDir, writeStepInput, writeStepOutput } from "./artifacts.ts";
 import { db } from "./db.ts";
 import { defaultExecutor, executorMissing } from "./executor.ts";
+import { effectiveConfig } from "./project-config.ts";
 import { ApiError, storePath } from "./runtime.ts";
 import { latestDocument } from "./spec.ts";
 
@@ -33,17 +34,21 @@ function ensureIgnored(projectPath: string) {
   writeFileSync(file, `${prefix}${missing.join("\n")}\n`, "utf8");
 }
 
-/** 从基线切 feature/<需求 id>，工作目录放在 .worktrees/<需求 id>/。 */
-export async function prepareWorktree(projectPath: string, requirementId: number) {
+/** 从配置的基线分支切 feature/<需求 id>，工作目录放在 .worktrees/<需求 id>/。 */
+export async function prepareWorktree(projectPath: string, requirementId: number, baseline: string) {
   const inside = await git(projectPath, ["rev-parse", "--is-inside-work-tree"]);
   if (inside.code !== 0 || inside.stdout.trim() !== "true") {
     throw new ApiError(400, "这个项目不是 git 仓库，不能开发");
   }
-  const head = await git(projectPath, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const baseline = head.stdout.trim();
-  if (head.code !== 0 || !baseline || baseline === "HEAD") {
-    throw new ApiError(400, "读不到基线分支。项目还没有提交，或者当前不在一条分支上");
+  if (!baseline.trim()) {
+    throw new ApiError(400, "请先在项目接入页确认基线分支");
   }
+
+  const resolved = await git(projectPath, ["rev-parse", "--verify", "--quiet", `${baseline}^{commit}`]);
+  if (resolved.code !== 0 || !resolved.stdout.trim()) {
+    throw new ApiError(400, `基线分支「${baseline}」不存在，请先在项目接入页确认基线分支`);
+  }
+  const baselineCommit = resolved.stdout.trim();
 
   const branch = `feature/${requirementId}`;
   const worktree = join(projectPath, ".worktrees", String(requirementId));
@@ -51,12 +56,39 @@ export async function prepareWorktree(projectPath: string, requirementId: number
   mkdirSync(join(projectPath, ".worktrees"), { recursive: true });
 
   const listed = await git(projectPath, ["worktree", "list", "--porcelain"]);
-  if (listed.stdout.includes(`worktree ${worktree}`)) return { baseline, branch, worktree };
+  const existing = listed.stdout
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith("worktree "))
+    .map((line) => {
+      const value = line.slice("worktree ".length).trim();
+      try {
+        return realpathSync(value);
+      } catch {
+        return value;
+      }
+    });
+  let target = worktree;
+  try {
+    target = realpathSync(worktree);
+  } catch {
+    // 目录还不存在，用原路径比较
+  }
+  if (existing.includes(target)) return { baseline, branch, worktree };
 
-  const hasBranch = await git(projectPath, ["rev-parse", "--verify", "--quiet", branch]);
-  const args = hasBranch.code === 0
-    ? ["worktree", "add", worktree, branch]
-    : ["worktree", "add", "-b", branch, worktree, baseline];
+  const hasBranch = await git(projectPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
+  let args: string[];
+  if (hasBranch.code === 0) {
+    const mergeBase = await git(projectPath, ["merge-base", branch, baselineCommit]);
+    if (mergeBase.code !== 0 || mergeBase.stdout.trim() !== baselineCommit) {
+      throw new ApiError(
+        400,
+        `分支 ${branch} 已存在，但不是基于基线「${baseline}」的最新提交，已停下来。请先处理这个分支`,
+      );
+    }
+    args = ["worktree", "add", worktree, branch];
+  } else {
+    args = ["worktree", "add", "-b", branch, worktree, baseline];
+  }
   const added = await git(projectPath, args);
   if (added.code !== 0) {
     throw new ApiError(400, added.stderr.trim() || "创建工作目录失败，已停下来");
@@ -80,11 +112,11 @@ function developPrompt(plan: string) {
 export async function startDevelop(requirementId: number) {
   const row = db
     .prepare(
-      `SELECT r.status, p.path AS project_path
+      `SELECT r.status, r.project_id, p.path AS project_path
        FROM requirements r JOIN projects p ON p.id = r.project_id
        WHERE r.id = ?`,
     )
-    .get(requirementId) as { status: string; project_path: string } | undefined;
+    .get(requirementId) as { status: string; project_id: number; project_path: string } | undefined;
   if (!row) throw new ApiError(404, "需求不存在");
   if (row.status !== "开发") throw new ApiError(400, "先通过检查，才能开发");
 
@@ -96,8 +128,13 @@ export async function startDevelop(requirementId: number) {
     throw new ApiError(400, executorMissing(executor.id));
   }
 
+  const config = await effectiveConfig(row.project_id);
+  if (!config.baselineBranch.trim()) {
+    throw new ApiError(400, "请先在项目接入页确认基线分支");
+  }
+
   const projectPath = storePath(row.project_path);
-  const place = await prepareWorktree(projectPath, requirementId);
+  const place = await prepareWorktree(projectPath, requirementId, config.baselineBranch);
   const prompt = developPrompt(plan.content);
   writeStepInput(projectPath, requirementId, "develop", prompt);
   const outputFile = join(requirementDir(projectPath, requirementId), "develop-output.md");

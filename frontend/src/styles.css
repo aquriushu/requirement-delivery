@@ -163,6 +163,169 @@ textarea:focus-visible {
   padding: 4px 8px;
 }
 
+/* 项目研发流程图与配置 */
+.rdw-config {
+  margin-top: 16px;
+  padding: 16px;
+  background: var(--rdw-bg-elevated);
+  border: 1px solid var(--rdw-border);
+  border-radius: 10px;
+}
+
+.rdw-config-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.rdw-config-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rdw-text);
+}
+
+.rdw-config-hint {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--rdw-text-muted);
+}
+
+.rdw-config-ok {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--rdw-done-bg);
+  color: var(--rdw-done-fg);
+  font-size: 12px;
+}
+
+.rdw-config-missing-tag {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--rdw-danger-bg);
+  color: var(--rdw-danger-fg);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rdw-flow-wrap {
+  overflow-x: auto;
+  padding: 8px 0;
+  border-radius: 8px;
+  background: var(--rdw-bg-subtle);
+}
+
+.rdw-flow {
+  display: block;
+  width: 100%;
+  max-width: 680px;
+  height: auto;
+  margin: 0 auto;
+}
+
+.rdw-flow-node-missing {
+  cursor: pointer;
+}
+
+.rdw-flow-text {
+  font-size: 11px;
+  font-weight: 600;
+  fill: var(--rdw-text);
+}
+
+.rdw-flow-detail,
+.rdw-flow-value {
+  font-size: 9.5px;
+  fill: var(--rdw-text-muted);
+}
+
+.rdw-flow-value {
+  fill: var(--rdw-accent-text);
+}
+
+.rdw-flow-label {
+  font-size: 10px;
+  fill: var(--rdw-text-muted);
+}
+
+.rdw-flow-missing {
+  font-size: 9.5px;
+  font-weight: 600;
+  fill: var(--rdw-danger-fg);
+}
+
+.rdw-config-table {
+  margin-top: 14px;
+  border-top: 1px solid var(--rdw-border-subtle);
+}
+
+.rdw-config-row {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr) 150px;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--rdw-border-subtle);
+}
+
+.rdw-config-label {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 12px;
+  color: var(--rdw-text);
+}
+
+.rdw-config-hint-text {
+  font-size: 11px;
+  color: var(--rdw-text-muted);
+}
+
+.rdw-config-value {
+  min-width: 0;
+}
+
+.rdw-config-pick {
+  appearance: none;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px dashed transparent;
+  border-radius: 6px;
+  color: var(--rdw-text);
+  font-family: inherit;
+  font-size: 12px;
+  padding: 4px 6px;
+  cursor: pointer;
+  word-break: break-all;
+}
+
+.rdw-config-pick:hover {
+  border-color: var(--rdw-border);
+  background: var(--rdw-bg-hover);
+}
+
+.rdw-config-row-missing .rdw-config-pick {
+  color: var(--rdw-danger-fg);
+  font-weight: 600;
+  border-color: var(--rdw-danger-border);
+  background: var(--rdw-danger-bg);
+}
+
+.rdw-config-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rdw-config-source {
+  font-size: 11px;
+  color: var(--rdw-text-muted);
+}
+
 .rdw-theme-switch {
   display: inline-flex;
   align-items: center;

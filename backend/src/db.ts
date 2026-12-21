@@ -19,6 +19,10 @@ db.exec(`
   )
 `);
 
+addColumnIfMissing("projects", "baseline_branch", "TEXT");
+addColumnIfMissing("projects", "verify_branch", "TEXT");
+addColumnIfMissing("projects", "workflow_config", "TEXT");
+
 db.exec(`
   CREATE TABLE IF NOT EXISTS requirements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

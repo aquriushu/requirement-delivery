@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { requirementDir, writeStepFile, writeStepInput, writeStepOutput } from "./artifacts.ts";
 import { db } from "./db.ts";
 import { defaultExecutor, executorMissing } from "./executor.ts";
+import { requireBaselineForRequirement } from "./project-config.ts";
 import { ApiError, storePath } from "./runtime.ts";
 
 /** 摸底提示词。只读，不改代码，产出 PRD 草稿。 */
@@ -80,6 +81,8 @@ export async function startRecon(requirementId: number) {
       }
     | undefined;
   if (!row) throw new ApiError(404, "需求不存在");
+
+  await requireBaselineForRequirement(requirementId);
 
   const executor = defaultExecutor();
   if (!executor.command()) {

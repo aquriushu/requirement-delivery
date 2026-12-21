@@ -1,0 +1,300 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { db } from "./db.ts";
+import { ApiError, storePath } from "./runtime.ts";
+
+export type WorkflowConfig = {
+  remoteUrl: string;
+  baselineBranch: string;
+  verifyBranch: string;
+  releasePath: string;
+  featurePattern: string;
+  mergeMode: string;
+  commitFormat: string;
+  verifyCommands: string;
+  allowLocalStart: string;
+  startCommand: string;
+  deployPipeline: string;
+};
+
+export type ConfigField = {
+  key: keyof WorkflowConfig;
+  label: string;
+  /** text 用输入框；branch 用分支下拉；merge 用单选。 */
+  kind: "text" | "branch" | "merge";
+  hint: string;
+};
+
+export const CONFIG_FIELDS: ConfigField[] = [
+  { key: "baselineBranch", label: "基线分支", kind: "branch", hint: "从哪条分支切 feature，建工作目录只用它" },
+  { key: "verifyBranch", label: "验证分支", kind: "branch", hint: "feature 合入到哪条分支做验收" },
+  { key: "mergeMode", label: "合并方式", kind: "merge", hint: "直接 merge，还是必须提 MR" },
+  { key: "remoteUrl", label: "远程仓库地址", kind: "text", hint: "推送 feature 用的 origin" },
+  { key: "releasePath", label: "发版路径", kind: "text", hint: "哪条分支合到哪条分支，要不要打 tag" },
+  { key: "featurePattern", label: "feature 命名规则", kind: "text", hint: "默认 feature/<需求id>" },
+  { key: "commitFormat", label: "提交信息格式", kind: "text", hint: "提交时套用的格式" },
+  { key: "verifyCommands", label: "推送前必跑命令", kind: "text", hint: "一行一条，本地验证按顺序跑" },
+  { key: "allowLocalStart", label: "能否本地启动", kind: "text", hint: "填「能」或「不能」" },
+  { key: "startCommand", label: "启动命令", kind: "text", hint: "端口用 {port} 占位" },
+  { key: "deployPipeline", label: "部署 pipeline", kind: "text", hint: "自动部署用的 pipeline 名" },
+];
+
+const EMPTY: WorkflowConfig = {
+  remoteUrl: "",
+  baselineBranch: "",
+  verifyBranch: "",
+  releasePath: "",
+  featurePattern: "",
+  mergeMode: "",
+  commitFormat: "",
+  verifyCommands: "",
+  allowLocalStart: "",
+  startCommand: "",
+  deployPipeline: "",
+};
+
+/** 每个字段在 workflow.md 里可能出现的名字，宽松匹配。 */
+const ALIASES: Record<keyof WorkflowConfig, string[]> = {
+  remoteUrl: ["远程仓库地址", "远程仓库", "仓库地址"],
+  baselineBranch: ["基线分支", "基线"],
+  verifyBranch: ["验证分支"],
+  releasePath: ["发版路径", "发版"],
+  featurePattern: ["feature 分支命名规则", "feature 命名规则", "feature 分支命名", "分支命名规则"],
+  mergeMode: ["合并方式"],
+  commitFormat: ["提交信息格式", "提交格式"],
+  verifyCommands: ["推送前本地必须跑通的命令", "推送前必跑命令", "本地必须跑通的命令"],
+  allowLocalStart: ["能否在本地启动并验证功能", "能否在本地启动", "能否本地启动"],
+  startCommand: ["启动命令"],
+  deployPipeline: ["部署 pipeline", "部署pipeline", "pipeline"],
+};
+
+function sectionBody(text: string, titles: string[]): string {
+  const parts = text.split(/\r?\n(?=#{1,6}\s)/);
+  for (const part of parts) {
+    const [head, ...rest] = part.split(/\r?\n/);
+    const title = head.replace(/^#{1,6}\s*/, "").trim();
+    if (titles.some((item) => title.includes(item))) return rest.join("\n");
+  }
+  return "";
+}
+
+function inlineValue(text: string, titles: string[]): string {
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.replace(/^\s*[-*]\s*/, "").trim();
+    for (const title of titles) {
+      const match = new RegExp(`^${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*[：:]\\s*(.+)$`).exec(trimmed);
+      if (match) return match[1].replace(/^`|`$/g, "").trim();
+    }
+  }
+  return "";
+}
+
+function listItems(body: string): string[] {
+  return body
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^[-*]\s+/.test(line))
+    .map((line) => line.replace(/^[-*]\s+/, "").replace(/^`|`$/g, "").trim())
+    .filter((line) => line && line !== "无");
+}
+
+/** 读 docs/workflow.md，解析出能确定的配置。读不到就是空。 */
+export function parseWorkflowFile(projectPath: string): WorkflowConfig {
+  const file = join(projectPath, "docs", "workflow.md");
+  if (!existsSync(file)) return { ...EMPTY };
+  const text = readFileSync(file, "utf8");
+  const parsed = { ...EMPTY };
+
+  for (const field of CONFIG_FIELDS) {
+    const aliases = ALIASES[field.key];
+    const body = sectionBody(text, aliases);
+    if (field.key === "verifyCommands") {
+      const items = listItems(body);
+      parsed.verifyCommands = items.length > 0 ? items.join("\n") : inlineValue(text, aliases);
+      continue;
+    }
+    if (field.key === "allowLocalStart") {
+      const first = body
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line && !line.startsWith("-"));
+      parsed.allowLocalStart = first === "能" ? "能" : first === "不能" ? "不能" : inlineValue(text, aliases);
+      continue;
+    }
+    const inline = inlineValue(text, aliases);
+    const firstLine = body
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line && line !== "无");
+    const fromBody = firstLine ? firstLine.replace(/^[-*]\s+/, "").replace(/^`|`$/g, "").trim() : "";
+    parsed[field.key] = (inline || fromBody).replace(/^`|`$/g, "").trim();
+  }
+  return parsed;
+}
+
+function git(cwd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", args, { cwd, windowsHide: true });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+  });
+}
+
+type ProjectRow = {
+  id: number;
+  name: string;
+  path: string;
+  baseline_branch: string | null;
+  verify_branch: string | null;
+  workflow_config: string | null;
+};
+
+function getProjectRow(id: number): ProjectRow {
+  const row = db
+    .prepare(
+      "SELECT id, name, path, baseline_branch, verify_branch, workflow_config FROM projects WHERE id = ?",
+    )
+    .get(id) as ProjectRow | undefined;
+  if (!row) throw new ApiError(404, "项目不存在");
+  return row;
+}
+
+function savedConfig(row: ProjectRow): Partial<WorkflowConfig> {
+  if (!row.workflow_config) return {};
+  try {
+    const parsed = JSON.parse(row.workflow_config) as Record<string, unknown>;
+    const result: Partial<WorkflowConfig> = {};
+    for (const field of CONFIG_FIELDS) {
+      const value = parsed[field.key];
+      if (typeof value === "string" && value.trim()) result[field.key] = value.trim();
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export type ProjectConfigView = {
+  id: number;
+  name: string;
+  path: string;
+  isGit: boolean;
+  branches: string[];
+  config: WorkflowConfig;
+  /** 每一项的实际来源，用于页面提示。 */
+  sources: Record<string, "saved" | "workflow" | "missing">;
+  missing: string[];
+  /** 基线分支确认了才能开工。 */
+  ready: boolean;
+};
+
+export async function projectConfig(id: number): Promise<ProjectConfigView> {
+  const row = getProjectRow(id);
+  const projectPath = storePath(row.path);
+  const parsed = parseWorkflowFile(projectPath);
+  const saved = savedConfig(row);
+
+  const config = { ...EMPTY };
+  const sources: Record<string, "saved" | "workflow" | "missing"> = {};
+  for (const field of CONFIG_FIELDS) {
+    const fromDb = (saved[field.key] ?? "").trim();
+    const fromFile = (parsed[field.key] ?? "").trim();
+    if (fromDb) {
+      config[field.key] = fromDb;
+      sources[field.key] = "saved";
+    } else if (fromFile) {
+      config[field.key] = fromFile;
+      sources[field.key] = "workflow";
+    } else {
+      config[field.key] = "";
+      sources[field.key] = "missing";
+    }
+  }
+  if (row.baseline_branch?.trim() && !sources.baselineBranch.startsWith("saved")) {
+    config.baselineBranch = row.baseline_branch.trim();
+    sources.baselineBranch = "saved";
+  }
+  if (row.verify_branch?.trim() && sources.verifyBranch !== "saved") {
+    config.verifyBranch = row.verify_branch.trim();
+    sources.verifyBranch = "saved";
+  }
+
+  const isGit = (await git(projectPath, ["rev-parse", "--is-inside-work-tree"])).stdout.trim() === "true";
+  let branches: string[] = [];
+  if (isGit) {
+    const listed = await git(projectPath, ["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"]);
+    if (listed.code === 0) {
+      branches = Array.from(
+        new Set(
+          listed.stdout
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => line && !line.endsWith("/HEAD"))
+            .map((line) => (line.startsWith("origin/") ? line.slice(7) : line)),
+        ),
+      ).sort((left, right) => left.localeCompare(right));
+    }
+  }
+
+  const missing = CONFIG_FIELDS.filter((field) => !config[field.key]).map((field) => field.key);
+  return {
+    id: row.id,
+    name: row.name,
+    path: row.path,
+    isGit,
+    branches,
+    config,
+    sources,
+    missing,
+    ready: Boolean(config.baselineBranch),
+  };
+}
+
+/** 保存用户确认或修改后的配置。空值表示清掉这一项，回到 workflow.md。 */
+export async function saveProjectConfig(id: number, input: Partial<WorkflowConfig>) {
+  getProjectRow(id);
+  const merged: Record<string, string> = {};
+  for (const field of CONFIG_FIELDS) {
+    const value = input[field.key];
+    if (typeof value === "string" && value.trim()) merged[field.key] = value.trim();
+  }
+  db.prepare("UPDATE projects SET workflow_config = ?, baseline_branch = ?, verify_branch = ? WHERE id = ?").run(
+    JSON.stringify(merged),
+    merged.baselineBranch ?? null,
+    merged.verifyBranch ?? null,
+    id,
+  );
+  return projectConfig(id);
+}
+
+/** 开发、推送、合入都要用的生效值。 */
+export async function effectiveConfig(projectId: number): Promise<WorkflowConfig> {
+  return (await projectConfig(projectId)).config;
+}
+
+/** 基线分支没确认前，不允许走任何一步。 */
+export async function requireBaseline(projectId: number): Promise<WorkflowConfig> {
+  const config = await effectiveConfig(projectId);
+  if (!config.baselineBranch.trim()) {
+    throw new ApiError(400, "请先在项目接入页确认基线分支");
+  }
+  return config;
+}
+
+/** 需求所属项目的基线没确认时，直接拦住。 */
+export async function requireBaselineForRequirement(requirementId: number): Promise<WorkflowConfig> {
+  const row = db
+    .prepare("SELECT project_id FROM requirements WHERE id = ?")
+    .get(requirementId) as { project_id: number } | undefined;
+  if (!row) throw new ApiError(404, "需求不存在");
+  return requireBaseline(row.project_id);
+}

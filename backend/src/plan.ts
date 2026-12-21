@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { requirementDir, writeStepFile, writeStepInput, writeStepOutput } from "./artifacts.ts";
 import { db } from "./db.ts";
 import { defaultExecutor, executorMissing } from "./executor.ts";
+import { requireBaselineForRequirement } from "./project-config.ts";
 import { ApiError, storePath } from "./runtime.ts";
 import { latestDocument, unwrap } from "./spec.ts";
 
@@ -67,6 +68,8 @@ function isPlan(content: string): boolean {
 export async function generatePlan(requirementId: number) {
   const spec = latestDocument(requirementId, "spec");
   if (!spec?.content.trim()) throw new ApiError(400, "还没有规格，不能写方案");
+
+  await requireBaselineForRequirement(requirementId);
 
   const executor = defaultExecutor();
   if (!executor.command()) {

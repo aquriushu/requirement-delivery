@@ -2,6 +2,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { db } from "./db.ts";
+import { requireBaseline } from "./project-config.ts";
 import { ApiError, storePath } from "./runtime.ts";
 
 function git(cwd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -23,21 +24,29 @@ function git(cwd: string, args: string[]): Promise<{ code: number; stdout: strin
 function getRequirement(id: number) {
   const row = db
     .prepare(
-      `SELECT r.id, r.title, r.status, p.path AS project_path
+      `SELECT r.id, r.project_id, r.title, r.status, p.path AS project_path
        FROM requirements r JOIN projects p ON p.id = r.project_id
        WHERE r.id = ?`,
     )
-    .get(id) as { id: number; title: string; status: string; project_path: string } | undefined;
+    .get(id) as
+    | { id: number; project_id: number; title: string; status: string; project_path: string }
+    | undefined;
   if (!row) throw new ApiError(404, "需求不存在");
   return { ...row, projectPath: storePath(row.project_path) };
 }
 
 function verifyBranchFromWorkflow(projectPath: string): string {
   const file = join(projectPath, "docs", "workflow.md");
-  if (!existsSync(file)) return "test";
+  if (!existsSync(file)) return "";
   const text = readFileSync(file, "utf8");
   const match = /验证分支[：:]\s*`?([^\s`]+)`?/.exec(text);
-  return match?.[1]?.trim() || "test";
+  return match?.[1]?.trim() || "";
+}
+
+/** 验证分支以项目配置为准，没配置再回退到 workflow.md。 */
+async function targetBranchOf(row: { project_id: number; projectPath: string }): Promise<string> {
+  const config = await requireBaseline(row.project_id);
+  return config.verifyBranch.trim() || verifyBranchFromWorkflow(row.projectPath);
 }
 
 function setDeliveryError(requirementId: number, message: string | null) {
@@ -82,7 +91,7 @@ export async function pushFeature(requirementId: number) {
     "等待合入",
     requirementId,
   );
-  return { branch, targetBranch: verifyBranchFromWorkflow(row.projectPath), status: "等待合入" };
+  return { branch, targetBranch: await targetBranchOf(row), status: "等待合入" };
 }
 
 /** 人确认后，把 feature 分支合入验证分支并推送。 */
@@ -90,7 +99,13 @@ export async function mergeToVerifyBranch(requirementId: number, targetBranchInp
   const row = getRequirement(requirementId);
   if (row.status !== "等待合入") throw new ApiError(400, "先推送 feature 分支，才能合入验证分支");
 
-  const target = (targetBranchInput ?? "").trim() || verifyBranchFromWorkflow(row.projectPath);
+  const configured = await targetBranchOf(row);
+  const target = (targetBranchInput ?? "").trim() || configured;
+  if (!target) {
+    const msg = "请先在项目接入页确认验证分支";
+    setDeliveryError(requirementId, msg);
+    throw new ApiError(400, msg);
+  }
   const branch = `feature/${requirementId}`;
   const remote = await git(row.projectPath, ["remote"]);
   if (remote.code !== 0 || !remote.stdout.trim()) {
