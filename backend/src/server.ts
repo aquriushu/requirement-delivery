@@ -38,6 +38,7 @@ import {
   reopenToDevelop,
 } from "./delivery.ts";
 import { documentHistory, generateSpec, latestDocument } from "./spec.ts";
+import { getUpdateStatus, startUpdate, trackRequirementTask } from "./update.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const staticRoot = process.env.STATIC_DIR || join(here, "..", "..", "frontend", "dist");
@@ -57,6 +58,13 @@ app.setErrorHandler((error, _request, reply) => {
 app.get("/api/board", async () => board());
 
 app.get("/api/runtime", async () => ({ mode: "local", roots: roots() }));
+
+app.get("/api/update/status", async () => getUpdateStatus());
+
+app.post("/api/update", async (_request, reply) => {
+  const status = await startUpdate(port);
+  return reply.status(202).send(status);
+});
 
 app.get("/api/fs", async (request) => {
   const { path } = request.query as { path?: string };
@@ -104,7 +112,7 @@ app.post("/api/executors", async (request) => {
 
 app.post("/api/requirements/:id/recon", async (request) => {
   const id = Number((request.params as { id: string }).id);
-  return startRecon(id);
+  return trackRequirementTask(() => startRecon(id));
 });
 
 app.get("/api/decision-modes", async () =>
@@ -113,7 +121,7 @@ app.get("/api/decision-modes", async () =>
 
 app.post("/api/requirements/:id/clarify", async (request) => {
   const id = Number((request.params as { id: string }).id);
-  return startClarify(id);
+  return trackRequirementTask(() => startClarify(id));
 });
 
 app.get("/api/requirements/:id/questions", async (request) => {
@@ -139,12 +147,12 @@ app.post("/api/requirements/:id/decision-mode", async (request) => {
 
 app.post("/api/requirements/:id/spec", async (request) => {
   const id = Number((request.params as { id: string }).id);
-  return generateSpec(id);
+  return trackRequirementTask(() => generateSpec(id));
 });
 
 app.post("/api/requirements/:id/plan", async (request) => {
   const id = Number((request.params as { id: string }).id);
-  return generatePlan(id);
+  return trackRequirementTask(() => generatePlan(id));
 });
 
 app.get("/api/requirements/:id/reviews", async (request) => {
@@ -161,23 +169,23 @@ app.post("/api/requirements/:id/review", async (request) => {
 
 app.post("/api/requirements/:id/develop", async (request) => {
   const id = Number((request.params as { id: string }).id);
-  return startDevelop(id);
+  return trackRequirementTask(() => startDevelop(id));
 });
 
 app.post("/api/requirements/:id/verify", async (request) => {
   const id = Number((request.params as { id: string }).id);
-  return startVerify(id);
+  return trackRequirementTask(() => startVerify(id));
 });
 
 app.post("/api/requirements/:id/push", async (request) => {
   const id = Number((request.params as { id: string }).id);
-  return pushFeature(id);
+  return trackRequirementTask(() => pushFeature(id));
 });
 
 app.post("/api/requirements/:id/merge", async (request) => {
   const id = Number((request.params as { id: string }).id);
   const body = (request.body as { targetBranch?: string } | undefined) ?? {};
-  return mergeToVerifyBranch(id, body.targetBranch);
+  return trackRequirementTask(() => mergeToVerifyBranch(id, body.targetBranch));
 });
 
 app.post("/api/requirements/:id/deploy", async (request) => {

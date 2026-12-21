@@ -50,6 +50,14 @@ type EvidenceItem = {
 };
 
 type ExecutorOption = { id: string; label: string; installed: boolean };
+type UpdateStatus = {
+  supported: boolean;
+  state: "idle" | "running" | "done" | "error";
+  step: string;
+  message: string;
+  beforeCommit: string;
+  afterCommit: string;
+};
 
 type DecisionItem = {
   id: number;
@@ -91,6 +99,14 @@ function getStatusTone(status: string): string {
   if (status === "澄清" || status === "澄清中") return "clarify";
   if (status === "完成") return "done";
   return "discover";
+}
+
+function updateStepLabel(step: string): string {
+  if (step === "pull") return "拉取代码...";
+  if (step === "install") return "安装依赖...";
+  if (step === "build") return "构建前端...";
+  if (step === "restart") return "重启服务...";
+  return "更新中...";
 }
 
 async function readError(response: Response): Promise<string> {
@@ -153,6 +169,11 @@ export function App() {
   const [deliveryNote, setDeliveryNote] = useState("");
   const [executors, setExecutors] = useState<ExecutorOption[]>([]);
   const [executorId, setExecutorId] = useState("cursor");
+  const [updateSupported, setUpdateSupported] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [updateStep, setUpdateStep] = useState("");
+  const updateLockRef = useRef(false);
+  const updateTimerRef = useRef<number | null>(null);
 
   function showToast(message: string) {
     setToast(message);
@@ -494,6 +515,20 @@ export function App() {
       })
       .catch(() => undefined);
 
+    fetch("/api/update/status", { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const data = (await response.json()) as UpdateStatus;
+        setUpdateSupported(Boolean(data.supported));
+        if (data.supported && data.state === "running") {
+          updateLockRef.current = true;
+          setUpdating(true);
+          setUpdateStep(data.step || "pull");
+          scheduleUpdatePoll();
+        }
+      })
+      .catch(() => undefined);
+
     fetchBoard()
       .then((data) => {
         for (const project of data) {
@@ -507,7 +542,94 @@ export function App() {
         }
       })
       .catch((reason: Error) => setError(reason.message));
+
+    return () => {
+      if (updateTimerRef.current !== null) {
+        window.clearTimeout(updateTimerRef.current);
+      }
+    };
   }, []);
+
+  function scheduleUpdatePoll() {
+    if (updateTimerRef.current !== null) {
+      window.clearTimeout(updateTimerRef.current);
+    }
+    updateTimerRef.current = window.setTimeout(() => {
+      void pollUpdateOnce();
+    }, 800);
+  }
+
+  async function pollUpdateOnce() {
+    try {
+      const response = await fetch("/api/update/status", { cache: "no-store" });
+      if (!response.ok) {
+        setUpdateStep("restart");
+        scheduleUpdatePoll();
+        return;
+      }
+      const data = (await response.json()) as UpdateStatus;
+      if (data.state === "running") {
+        setUpdateStep(data.step || "pull");
+        scheduleUpdatePoll();
+        return;
+      }
+      updateLockRef.current = false;
+      if (data.state === "done") {
+        if (data.beforeCommit && data.afterCommit && data.beforeCommit === data.afterCommit) {
+          setUpdating(false);
+          setUpdateStep("");
+          showToast(data.message || "已是最新版本");
+          return;
+        }
+        const runtime = await fetch("/api/runtime", { cache: "no-store" });
+        if (runtime.ok) {
+          window.location.reload();
+          return;
+        }
+        updateLockRef.current = true;
+        setUpdateStep("restart");
+        scheduleUpdatePoll();
+        return;
+      }
+      setUpdating(false);
+      setUpdateStep("");
+      if (data.state === "error") {
+        setError(data.message || "更新失败");
+      }
+    } catch {
+      setUpdateStep("restart");
+      try {
+        await fetch("/api/runtime", { cache: "no-store" });
+      } catch {
+        // 服务重启中，继续等待恢复
+      }
+      scheduleUpdatePoll();
+    }
+  }
+
+  async function handleUpdate() {
+    if (updateLockRef.current || updating) return;
+    updateLockRef.current = true;
+    setUpdating(true);
+    setUpdateStep("pull");
+    setError("");
+    try {
+      const response = await fetch("/api/update", { method: "POST" });
+      if (!response.ok) {
+        updateLockRef.current = false;
+        setUpdating(false);
+        setUpdateStep("");
+        setError(await readError(response));
+        return;
+      }
+      scheduleUpdatePoll();
+    } catch {
+      updateLockRef.current = false;
+      setUpdating(false);
+      setUpdateStep("");
+      setError("网络错误，无法启动更新。");
+    }
+  }
 
   async function chooseExecutor(id: string) {
     const previous = executorId;
@@ -743,6 +865,17 @@ export function App() {
               深色
             </button>
           </div>
+
+          {updateSupported ? (
+            <button
+              type="button"
+              className="rdw-btn-secondary"
+              disabled={updating}
+              onClick={() => void handleUpdate()}
+            >
+              {updating ? updateStepLabel(updateStep) : "更新"}
+            </button>
+          ) : null}
 
           <button type="button" className="rdw-btn-primary" onClick={openProjectModal}>
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
