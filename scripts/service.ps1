@@ -3,6 +3,7 @@ $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $PidFile = Join-Path $Root ".run\app.pid"
 $Log = Join-Path $Root ".run\app.log"
 $Port = 18480
+$OnWindows = -not $PSVersionTable.Platform -or $PSVersionTable.Platform -eq "Win32NT"
 
 function Get-RunningPid {
     if (-not (Test-Path $PidFile)) { return $null }
@@ -25,8 +26,15 @@ if (Get-RunningPid) {
     exit 0
 }
 
-& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\setup-tools.ps1")
-$env:Path = "$(Join-Path $Root '.tools\node');$env:Path"
+if ($OnWindows) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\setup-tools.ps1")
+    $env:Path = "$(Join-Path $Root '.tools\node');$env:Path"
+    $Node = "node.exe"
+} else {
+    sh (Join-Path $Root "scripts/setup-tools.sh")
+    $env:Path = "$(Join-Path $Root '.tools/node/bin'):$env:Path"
+    $Node = "node"
+}
 New-Item -ItemType Directory -Force -Path (Join-Path $Root ".run") | Out-Null
 
 foreach ($legacy in @("backend\node_modules", "frontend\node_modules")) {
@@ -48,13 +56,16 @@ if (-not (Test-Path (Join-Path $Root "frontend\dist\index.html"))) {
     Pop-Location
 }
 
-$process = Start-Process -FilePath "node.exe" `
-    -ArgumentList "--experimental-strip-types","src/server.ts" `
-    -WorkingDirectory (Join-Path $Root "backend") `
-    -RedirectStandardOutput $Log `
-    -RedirectStandardError "$Log.err" `
-    -WindowStyle Hidden `
-    -PassThru
+$startArgs = @{
+    FilePath = $Node
+    ArgumentList = "--experimental-strip-types","src/server.ts"
+    WorkingDirectory = (Join-Path $Root "backend")
+    RedirectStandardOutput = $Log
+    RedirectStandardError = "$Log.err"
+    PassThru = $true
+}
+if ($OnWindows) { $startArgs.WindowStyle = "Hidden" }
+$process = Start-Process @startArgs
 $process.Id | Set-Content $PidFile
 
 for ($i = 0; $i -lt 40; $i++) {
