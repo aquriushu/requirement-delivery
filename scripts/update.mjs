@@ -42,12 +42,18 @@ function buildEnv() {
   return { ...process.env, PATH: nextPath, Path: nextPath };
 }
 
-function runCommand(file, args, cwd) {
+function runCommand(file, args, cwd, extraEnv) {
   return new Promise((resolve, reject) => {
     execFile(
       file,
       args,
-      { cwd, env: buildEnv(), windowsHide: true, maxBuffer: 20 * 1024 * 1024 },
+      {
+        cwd,
+        env: { ...buildEnv(), ...extraEnv },
+        windowsHide: true,
+        maxBuffer: 20 * 1024 * 1024,
+        encoding: "utf8",
+      },
       (error, stdout, stderr) => {
         if (error) {
           const detail = (stderr || stdout || error.message || "").trim();
@@ -58,6 +64,48 @@ function runCommand(file, args, cwd) {
       },
     );
   });
+}
+
+/** git 统一走参数数组，并固定英文输出，便于解析统计。 */
+function runGit(args) {
+  return runCommand("git", args, repoRoot, { LC_ALL: "C", LANG: "C" });
+}
+
+const COMMIT_LIMIT = 50;
+
+/** 采集本次更新带来的提交和改动统计。 */
+async function collectChanges(before, after) {
+  let commits = [];
+  let commitTotal = 0;
+  try {
+    const log = await runGit(["log", "--format=%h%x09%s", `${before}..${after}`]);
+    const lines = log.split(/\r?\n/).filter((line) => line.trim());
+    commitTotal = lines.length;
+    commits = lines.slice(0, COMMIT_LIMIT).map((line) => {
+      const index = line.indexOf("\t");
+      if (index < 0) return { hash: line.trim(), subject: "" };
+      return { hash: line.slice(0, index).trim(), subject: line.slice(index + 1) };
+    });
+  } catch {
+    // 取不到提交列表时保留空列表，不阻塞更新
+  }
+
+  let changedFiles = 0;
+  let insertions = 0;
+  let deletions = 0;
+  try {
+    const shortstat = await runGit(["diff", "--shortstat", before, after]);
+    const files = /(\d+)\s+files? changed/.exec(shortstat);
+    const added = /(\d+)\s+insertions?/.exec(shortstat);
+    const removed = /(\d+)\s+deletions?/.exec(shortstat);
+    changedFiles = files ? Number(files[1]) : 0;
+    insertions = added ? Number(added[1]) : 0;
+    deletions = removed ? Number(removed[1]) : 0;
+  } catch {
+    // 统计失败不影响更新结果
+  }
+
+  return { commits, commitTotal, changedFiles, insertions, deletions };
 }
 
 function sleep(ms) {
@@ -138,6 +186,7 @@ async function main() {
   let step = "pull";
   let beforeCommit = "";
   let afterCommit = "";
+  let extra = {};
 
   try {
     beforeCommit = await runCommand("git", ["rev-parse", "HEAD"], repoRoot);
@@ -159,9 +208,17 @@ async function main() {
         message: "已是最新版本",
         beforeCommit,
         afterCommit,
+        commits: [],
+        commitTotal: 0,
+        changedFiles: 0,
+        insertions: 0,
+        deletions: 0,
+        completedAt: new Date().toISOString(),
       });
       return;
     }
+
+    extra = await collectChanges(beforeCommit, afterCommit);
 
     const npmCli = findNpmCli();
 
@@ -247,6 +304,8 @@ async function main() {
       message: "更新完成",
       beforeCommit,
       afterCommit,
+      ...extra,
+      completedAt: new Date().toISOString(),
     });
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
@@ -256,6 +315,8 @@ async function main() {
       message: detail || "更新失败",
       beforeCommit,
       afterCommit,
+      ...extra,
+      completedAt: new Date().toISOString(),
     });
     process.exitCode = 1;
   }

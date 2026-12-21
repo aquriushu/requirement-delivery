@@ -77,6 +77,8 @@ const CONFIG_FIELDS: ConfigFieldMeta[] = [
   { key: "startCommand", label: "启动命令", kind: "text", hint: "端口用 {port} 占位" },
   { key: "deployPipeline", label: "部署 pipeline", kind: "text", hint: "自动部署用的 pipeline 名" },
 ];
+type UpdateCommit = { hash: string; subject: string };
+
 type UpdateStatus = {
   supported: boolean;
   state: "idle" | "running" | "done" | "error";
@@ -84,6 +86,13 @@ type UpdateStatus = {
   message: string;
   beforeCommit: string;
   afterCommit: string;
+  currentCommit: string;
+  completedAt: string;
+  commits: UpdateCommit[];
+  commitTotal: number;
+  changedFiles: number;
+  insertions: number;
+  deletions: number;
 };
 
 type DecisionItem = {
@@ -134,6 +143,30 @@ function updateStepLabel(step: string): string {
   if (step === "build") return "构建前端...";
   if (step === "restart") return "重启服务...";
   return "更新中...";
+}
+
+const UPDATE_STEPS: { key: string; label: string }[] = [
+  { key: "pull", label: "拉取代码" },
+  { key: "install", label: "安装依赖" },
+  { key: "build", label: "构建前端" },
+  { key: "restart", label: "重启服务" },
+];
+
+const UPDATE_BANNER_KEY = "rdw-update-banner";
+
+type UpdateBanner = { commit: string; count: number };
+
+function stepState(current: string, key: string): "done" | "active" | "todo" {
+  const currentIndex = UPDATE_STEPS.findIndex((item) => item.key === current);
+  const index = UPDATE_STEPS.findIndex((item) => item.key === key);
+  if (currentIndex < 0) return "todo";
+  if (index < currentIndex) return "done";
+  if (index === currentIndex) return "active";
+  return "todo";
+}
+
+function shortCommit(value: string): string {
+  return value ? value.slice(0, 7) : "";
 }
 
 async function readError(response: Response): Promise<string> {
@@ -204,8 +237,14 @@ export function App() {
   const [configSaving, setConfigSaving] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [updateStep, setUpdateStep] = useState("");
+  const [updateOpen, setUpdateOpen] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateStatus | null>(null);
+  const [currentCommit, setCurrentCommit] = useState("");
+  const [updateBanner, setUpdateBanner] = useState<UpdateBanner | null>(null);
+  const [updateErrorText, setUpdateErrorText] = useState("");
   const updateLockRef = useRef(false);
   const updateTimerRef = useRef<number | null>(null);
+  const updatePanelRef = useRef<HTMLDivElement | null>(null);
 
   function showToast(message: string) {
     setToast(message);
@@ -552,14 +591,29 @@ export function App() {
         if (!response.ok) return;
         const data = (await response.json()) as UpdateStatus;
         setUpdateSupported(Boolean(data.supported));
-        if (data.supported && data.state === "running") {
+        setCurrentCommit(shortCommit(data.currentCommit || data.afterCommit));
+        if (!data.supported) return;
+        if (data.state === "running") {
           updateLockRef.current = true;
           setUpdating(true);
           setUpdateStep(data.step || "pull");
+          setUpdateOpen(true);
           scheduleUpdatePoll();
+        } else if (data.state !== "idle") {
+          setUpdateResult(data);
         }
       })
       .catch(() => undefined);
+
+    try {
+      const saved = sessionStorage.getItem(UPDATE_BANNER_KEY);
+      if (saved) {
+        sessionStorage.removeItem(UPDATE_BANNER_KEY);
+        setUpdateBanner(JSON.parse(saved) as UpdateBanner);
+      }
+    } catch {
+      // 忽略存储异常
+    }
 
     fetchBoard()
       .then((data) => {
@@ -600,43 +654,55 @@ export function App() {
         return;
       }
       const data = (await response.json()) as UpdateStatus;
+      setCurrentCommit(shortCommit(data.currentCommit || data.afterCommit || currentCommit));
       if (data.state === "running") {
         setUpdateStep(data.step || "pull");
         scheduleUpdatePoll();
         return;
       }
       updateLockRef.current = false;
-      if (data.state === "done") {
-        if (data.beforeCommit && data.afterCommit && data.beforeCommit === data.afterCommit) {
-          setUpdating(false);
-          setUpdateStep("");
-          showToast(data.message || "已是最新版本");
-          return;
-        }
-        const runtime = await fetch("/api/runtime", { cache: "no-store" });
-        if (runtime.ok) {
-          window.location.reload();
-          return;
-        }
-        updateLockRef.current = true;
-        setUpdateStep("restart");
-        scheduleUpdatePoll();
-        return;
-      }
       setUpdating(false);
       setUpdateStep("");
+      setUpdateResult(data);
+      if (data.state === "done") {
+        setUpdateOpen(true);
+        return;
+      }
       if (data.state === "error") {
-        setError(data.message || "更新失败");
+        setUpdateOpen(true);
       }
     } catch {
+      // 服务重启期间接口连不上是正常的，继续等恢复
       setUpdateStep("restart");
       try {
         await fetch("/api/runtime", { cache: "no-store" });
       } catch {
-        // 服务重启中，继续等待恢复
+        // 还没起来
       }
       scheduleUpdatePoll();
     }
+  }
+
+  function rememberBanner(status: UpdateStatus) {
+    const banner: UpdateBanner = {
+      commit: shortCommit(status.afterCommit || status.currentCommit),
+      count: status.commitTotal || status.commits.length,
+    };
+    try {
+      sessionStorage.setItem(UPDATE_BANNER_KEY, JSON.stringify(banner));
+    } catch {
+      // 忽略存储异常
+    }
+  }
+
+  function reloadToNewVersion() {
+    if (updateResult) rememberBanner(updateResult);
+    window.location.reload();
+  }
+
+  function reopenResult() {
+    if (!updateResult) return;
+    setUpdateOpen(true);
   }
 
   async function handleUpdate() {
@@ -644,14 +710,32 @@ export function App() {
     updateLockRef.current = true;
     setUpdating(true);
     setUpdateStep("pull");
-    setError("");
+    setUpdateOpen(true);
+    setUpdateResult(null);
+    setUpdateErrorText("");
     try {
       const response = await fetch("/api/update", { method: "POST" });
       if (!response.ok) {
+        const message = await readError(response);
         updateLockRef.current = false;
         setUpdating(false);
         setUpdateStep("");
-        setError(await readError(response));
+        setUpdateErrorText(message);
+        setUpdateResult({
+          supported: true,
+          state: "error",
+          step: "check",
+          message,
+          beforeCommit: "",
+          afterCommit: "",
+          currentCommit,
+          completedAt: "",
+          commits: [],
+          commitTotal: 0,
+          changedFiles: 0,
+          insertions: 0,
+          deletions: 0,
+        });
         return;
       }
       scheduleUpdatePoll();
@@ -659,9 +743,43 @@ export function App() {
       updateLockRef.current = false;
       setUpdating(false);
       setUpdateStep("");
-      setError("网络错误，无法启动更新。");
+      setUpdateErrorText("网络错误，无法启动更新。");
+      setUpdateResult({
+        supported: true,
+        state: "error",
+        step: "check",
+        message: "网络错误，无法启动更新。",
+        beforeCommit: "",
+        afterCommit: "",
+        currentCommit,
+        completedAt: "",
+        commits: [],
+        commitTotal: 0,
+        changedFiles: 0,
+        insertions: 0,
+        deletions: 0,
+      });
     }
   }
+
+  function toggleUpdatePanel() {
+    if (!updateSupported) return;
+    if (updateOpen) {
+      setUpdateOpen(false);
+      return;
+    }
+    if (!updating && !updateResult) {
+      void handleUpdate();
+      return;
+    }
+    setUpdateOpen(true);
+  }
+
+  const latestDone = updateResult?.state === "done" ? updateResult : null;
+  const hasNewVersion = Boolean(
+    latestDone && latestDone.beforeCommit && latestDone.afterCommit && latestDone.beforeCommit !== latestDone.afterCommit,
+  );
+  const updateFailed = updateResult?.state === "error";
 
   async function chooseExecutor(id: string) {
     const previous = executorId;
@@ -943,14 +1061,140 @@ export function App() {
           </div>
 
           {updateSupported ? (
-            <button
-              type="button"
-              className="rdw-btn-secondary"
-              disabled={updating}
-              onClick={() => void handleUpdate()}
-            >
-              {updating ? updateStepLabel(updateStep) : "更新"}
-            </button>
+            <div className="rdw-update-wrap" ref={updatePanelRef}>
+              <button
+                type="button"
+                className="rdw-btn-secondary rdw-update-btn"
+                aria-expanded={updateOpen}
+                onClick={toggleUpdatePanel}
+              >
+                {updating ? (
+                  <>
+                    <span className="rdw-spinner" aria-hidden="true" />
+                    <span>{updateStepLabel(updateStep)}</span>
+                  </>
+                ) : (
+                  <>
+                    <span>更新</span>
+                    {currentCommit ? <span className="rdw-update-version">{currentCommit}</span> : null}
+                  </>
+                )}
+              </button>
+
+              {updateOpen ? (
+                <div className="rdw-update-popover" role="dialog" aria-label="更新状态">
+                  <div className="rdw-update-arrow" aria-hidden="true" />
+                  <div className="rdw-update-head">
+                    <span className="rdw-update-title">
+                      {updating
+                        ? "正在更新"
+                        : updateFailed
+                          ? "更新失败"
+                          : hasNewVersion
+                            ? "更新完成"
+                            : latestDone
+                              ? "已是最新版本"
+                              : "更新"}
+                    </span>
+                    <button
+                      type="button"
+                      className="rdw-icon-btn"
+                      aria-label="关闭浮层"
+                      onClick={() => setUpdateOpen(false)}
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  {updating ? (
+                    <>
+                      <ol className="rdw-update-steps">
+                        {UPDATE_STEPS.map((item) => {
+                          const state = stepState(updateStep, item.key);
+                          return (
+                            <li key={item.key} className={`rdw-update-step rdw-update-step-${state}`}>
+                              <span className="rdw-update-step-mark">
+                                {state === "done" ? "✓" : state === "active" ? <span className="rdw-spinner" /> : ""}
+                              </span>
+                              <span>{item.label}</span>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                      {updateStep === "restart" ? (
+                        <div className="rdw-update-hint">重启服务中，等待恢复…</div>
+                      ) : null}
+                    </>
+                  ) : updateFailed ? (
+                    <>
+                      <div className="rdw-update-fail-step">
+                        失败步骤：
+                        {UPDATE_STEPS.find((item) => item.key === updateResult?.step)?.label ??
+                          (updateResult?.step === "check" ? "更新前校验" : updateResult?.step || "未知")}
+                      </div>
+                      <pre className="rdw-update-reason">{updateErrorText || updateResult?.message}</pre>
+                      <div className="rdw-update-hint">旧版本仍在运行，页面可以继续使用。</div>
+                      <div className="rdw-update-actions">
+                        <button type="button" className="rdw-btn-primary" onClick={() => void handleUpdate()}>
+                          重试
+                        </button>
+                        <button type="button" className="rdw-btn-secondary" onClick={() => setUpdateOpen(false)}>
+                          关闭
+                        </button>
+                      </div>
+                    </>
+                  ) : hasNewVersion && latestDone ? (
+                    <>
+                      <div className="rdw-update-version-row">
+                        <code>{shortCommit(latestDone.beforeCommit)}</code>
+                        <span>→</span>
+                        <code className="rdw-update-new">{shortCommit(latestDone.afterCommit)}</code>
+                      </div>
+                      {latestDone.commits.length > 0 ? (
+                        <ul className="rdw-update-commits">
+                          {latestDone.commits.map((item) => (
+                            <li key={item.hash}>
+                              <code>{item.hash}</code>
+                              <span>{item.subject}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                      {latestDone.commitTotal > latestDone.commits.length ? (
+                        <div className="rdw-update-hint">
+                          共 {latestDone.commitTotal} 个提交，只显示最近 {latestDone.commits.length} 个
+                        </div>
+                      ) : null}
+                      <div className="rdw-update-stat">
+                        {latestDone.changedFiles} 个文件，+{latestDone.insertions} -{latestDone.deletions}
+                      </div>
+                      <div className="rdw-update-actions">
+                        <button type="button" className="rdw-btn-primary" onClick={reloadToNewVersion}>
+                          刷新页面
+                        </button>
+                        <button type="button" className="rdw-btn-secondary" onClick={() => setUpdateOpen(false)}>
+                          稍后
+                        </button>
+                      </div>
+                    </>
+                  ) : latestDone ? (
+                    <>
+                      <div className="rdw-update-version-row">
+                        <span>当前版本</span>
+                        <code>{shortCommit(latestDone.currentCommit || latestDone.afterCommit)}</code>
+                      </div>
+                      <div className="rdw-update-actions">
+                        <button type="button" className="rdw-btn-primary" onClick={() => setUpdateOpen(false)}>
+                          知道了
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="rdw-update-hint">点「更新」从远端拉取最新代码。</div>
+                  )}
+                </div>
+              ) : null}
+            </div>
           ) : null}
 
           <button type="button" className="rdw-btn-primary" onClick={openProjectModal}>
@@ -962,6 +1206,31 @@ export function App() {
           </button>
         </div>
       </header>
+
+      {updateBanner ? (
+        <div className="rdw-success-banner" role="status">
+          <span>
+            已更新到 <code>{updateBanner.commit}</code>
+            {updateBanner.count > 0 ? `（${updateBanner.count} 个提交）` : ""}
+          </span>
+          <button
+            type="button"
+            className="rdw-error-close"
+            onClick={() => setUpdateBanner(null)}
+            aria-label="关闭更新提示"
+          >
+            ✕
+          </button>
+        </div>
+      ) : null}
+
+      {!updateOpen && updateResult?.state === "done" && hasNewVersion && !updateBanner ? (
+        <div className="rdw-update-tip">
+          <button type="button" className="rdw-update-tip-btn" onClick={reopenResult}>
+            已更新到 {shortCommit(updateResult.afterCommit)}，点此查看更新内容
+          </button>
+        </div>
+      ) : null}
 
       {error ? (
         <div className="rdw-error-banner" role="alert">

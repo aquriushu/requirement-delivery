@@ -163,6 +163,236 @@ textarea:focus-visible {
   padding: 4px 8px;
 }
 
+/* 一键更新浮层 */
+.rdw-update-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.rdw-update-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rdw-update-version {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--rdw-bg-subtle);
+  color: var(--rdw-text-muted);
+  font-family: var(--rdw-mono);
+  font-size: 11px;
+}
+
+.rdw-spinner {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 1.6px solid var(--rdw-border);
+  border-top-color: var(--rdw-accent);
+  border-radius: 50%;
+  animation: rdw-spin 0.7s linear infinite;
+}
+
+@keyframes rdw-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.rdw-update-popover {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 40;
+  width: 320px;
+  padding: 12px;
+  background: var(--rdw-bg-elevated);
+  border: 1px solid var(--rdw-border);
+  border-radius: 10px;
+  box-shadow: var(--rdw-shadow);
+}
+
+.rdw-update-arrow {
+  position: absolute;
+  top: -5px;
+  right: 18px;
+  width: 9px;
+  height: 9px;
+  background: var(--rdw-bg-elevated);
+  border-top: 1px solid var(--rdw-border);
+  border-left: 1px solid var(--rdw-border);
+  transform: rotate(45deg);
+}
+
+.rdw-update-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.rdw-update-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--rdw-text);
+}
+
+.rdw-update-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rdw-update-step {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--rdw-text-muted);
+}
+
+.rdw-update-step-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  font-size: 11px;
+}
+
+.rdw-update-step-done {
+  color: var(--rdw-done-fg);
+}
+
+.rdw-update-step-active {
+  color: var(--rdw-text);
+  font-weight: 600;
+}
+
+.rdw-update-hint {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--rdw-text-muted);
+}
+
+.rdw-update-version-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--rdw-text-muted);
+}
+
+.rdw-update-version-row code {
+  font-family: var(--rdw-mono);
+  font-size: 11.5px;
+  color: var(--rdw-text);
+}
+
+.rdw-update-new {
+  color: var(--rdw-done-fg) !important;
+  font-weight: 600;
+}
+
+.rdw-update-commits {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: 150px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rdw-update-commits li {
+  display: flex;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--rdw-text);
+  line-height: 1.45;
+}
+
+.rdw-update-commits code {
+  flex-shrink: 0;
+  font-family: var(--rdw-mono);
+  color: var(--rdw-text-muted);
+}
+
+.rdw-update-stat {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--rdw-text-muted);
+}
+
+.rdw-update-fail-step {
+  font-size: 12px;
+  color: var(--rdw-danger-fg);
+  font-weight: 600;
+}
+
+.rdw-update-reason {
+  margin: 6px 0 0;
+  padding: 7px 8px;
+  max-height: 140px;
+  overflow: auto;
+  background: var(--rdw-danger-bg);
+  border: 1px solid var(--rdw-danger-border);
+  border-radius: 6px;
+  color: var(--rdw-text);
+  font-family: var(--rdw-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.rdw-update-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.rdw-success-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+  background: var(--rdw-done-bg);
+  color: var(--rdw-done-fg);
+  font-size: 12px;
+  border-bottom: 1px solid var(--rdw-border);
+}
+
+.rdw-success-banner code {
+  font-family: var(--rdw-mono);
+  font-weight: 600;
+}
+
+.rdw-update-tip {
+  padding: 6px 14px;
+  background: var(--rdw-accent-soft);
+  border-bottom: 1px solid var(--rdw-border);
+}
+
+.rdw-update-tip-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--rdw-accent-text);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
 /* 项目研发流程图与配置 */
 .rdw-config {
   margin-top: 16px;

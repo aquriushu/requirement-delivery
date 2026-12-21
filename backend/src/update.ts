@@ -12,6 +12,8 @@ const pidFile = join(runDir, "app.pid");
 const statusFile = join(runDir, "update.json");
 const updateScript = join(repoRoot, "scripts", "update.mjs");
 
+export type UpdateCommit = { hash: string; subject: string };
+
 export type UpdateState = {
   supported: boolean;
   state: "idle" | "running" | "done" | "error";
@@ -19,12 +21,22 @@ export type UpdateState = {
   message: string;
   beforeCommit: string;
   afterCommit: string;
+  /** 当前 HEAD 的短 commit，轮询时直接用缓存。 */
+  currentCommit: string;
+  completedAt: string;
+  commits: UpdateCommit[];
+  commitTotal: number;
+  changedFiles: number;
+  insertions: number;
+  deletions: number;
 };
 
-type StoredUpdate = Omit<UpdateState, "supported"> & { updaterPid?: number };
+type StoredUpdate = Omit<UpdateState, "supported" | "currentCommit"> & { updaterPid?: number };
 
 let activeTasks = 0;
 let startingUpdate = false;
+let lastSeenState = "";
+let lastSeenCommit = "";
 
 export async function trackRequirementTask<T>(fn: () => Promise<T>): Promise<T> {
   activeTasks += 1;
@@ -59,24 +71,50 @@ function isPidAlive(pid: number | undefined): boolean {
   }
 }
 
+function emptyStored(): StoredUpdate {
+  return {
+    state: "idle",
+    step: "",
+    message: "",
+    beforeCommit: "",
+    afterCommit: "",
+    completedAt: "",
+    commits: [],
+    commitTotal: 0,
+    changedFiles: 0,
+    insertions: 0,
+    deletions: 0,
+  };
+}
+
 function readStoredStatus(): StoredUpdate {
-  if (!existsSync(statusFile)) {
-    return { state: "idle", step: "", message: "", beforeCommit: "", afterCommit: "" };
-  }
+  if (!existsSync(statusFile)) return emptyStored();
   try {
     const raw = JSON.parse(readFileSync(statusFile, "utf8")) as Partial<StoredUpdate>;
     const state =
       raw.state === "running" || raw.state === "done" || raw.state === "error" ? raw.state : "idle";
+    const commits = Array.isArray(raw.commits)
+      ? raw.commits
+          .filter((item): item is UpdateCommit => Boolean(item) && typeof item.hash === "string")
+          .map((item) => ({ hash: item.hash, subject: typeof item.subject === "string" ? item.subject : "" }))
+      : [];
+    const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
     return {
       state,
       step: typeof raw.step === "string" ? raw.step : "",
       message: typeof raw.message === "string" ? raw.message : "",
       beforeCommit: typeof raw.beforeCommit === "string" ? raw.beforeCommit : "",
       afterCommit: typeof raw.afterCommit === "string" ? raw.afterCommit : "",
+      completedAt: typeof raw.completedAt === "string" ? raw.completedAt : "",
+      commits,
+      commitTotal: num(raw.commitTotal),
+      changedFiles: num(raw.changedFiles),
+      insertions: num(raw.insertions),
+      deletions: num(raw.deletions),
       updaterPid: typeof raw.updaterPid === "number" ? raw.updaterPid : undefined,
     };
   } catch {
-    return { state: "idle", step: "", message: "", beforeCommit: "", afterCommit: "" };
+    return emptyStored();
   }
 }
 
@@ -105,9 +143,33 @@ function runGit(args: string[]): Promise<string> {
   });
 }
 
-export function getUpdateStatus(): UpdateState {
+/** 当前 HEAD 短 commit。只在启动和状态变化时刷新，避免每次轮询都 spawn git。 */
+let cachedHead = "";
+let cachedHeadAt = 0;
+
+async function refreshHead(): Promise<string> {
+  try {
+    const value = await runGit(["rev-parse", "--short", "HEAD"]);
+    cachedHead = value;
+    cachedHeadAt = Date.now();
+  } catch {
+    // 拿不到就沿用上一次的值
+  }
+  return cachedHead;
+}
+
+export async function getUpdateStatus(): Promise<UpdateState> {
   const supported = isSupported();
   const stored = readStoredStatus();
+
+  const stateChanged =
+    stored.state !== lastSeenState || stored.afterCommit !== lastSeenCommit || !cachedHead;
+  if (stateChanged || Date.now() - cachedHeadAt > 60_000) {
+    await refreshHead();
+    lastSeenState = stored.state;
+    lastSeenCommit = stored.afterCommit;
+  }
+
   if (stored.state === "running" && stored.updaterPid && !isPidAlive(stored.updaterPid)) {
     return {
       supported,
@@ -116,6 +178,13 @@ export function getUpdateStatus(): UpdateState {
       message: "更新进程意外中断",
       beforeCommit: stored.beforeCommit,
       afterCommit: stored.afterCommit,
+      currentCommit: cachedHead,
+      completedAt: stored.completedAt,
+      commits: stored.commits,
+      commitTotal: stored.commitTotal,
+      changedFiles: stored.changedFiles,
+      insertions: stored.insertions,
+      deletions: stored.deletions,
     };
   }
   return {
@@ -125,6 +194,13 @@ export function getUpdateStatus(): UpdateState {
     message: stored.message,
     beforeCommit: stored.beforeCommit,
     afterCommit: stored.afterCommit,
+    currentCommit: cachedHead,
+    completedAt: stored.completedAt,
+    commits: stored.commits,
+    commitTotal: stored.commitTotal,
+    changedFiles: stored.changedFiles,
+    insertions: stored.insertions,
+    deletions: stored.deletions,
   };
 }
 
@@ -193,6 +269,12 @@ export async function startUpdate(port: number): Promise<UpdateState> {
       message: "正在拉取最新代码...",
       beforeCommit,
       afterCommit: "",
+      completedAt: "",
+      commits: [],
+      commitTotal: 0,
+      changedFiles: 0,
+      insertions: 0,
+      deletions: 0,
     };
     writeStoredStatus(initial);
     try {
@@ -211,6 +293,12 @@ export async function startUpdate(port: number): Promise<UpdateState> {
         message: `启动更新进程失败：${(error as Error).message}`,
         beforeCommit,
         afterCommit: "",
+        completedAt: new Date().toISOString(),
+        commits: [],
+        commitTotal: 0,
+        changedFiles: 0,
+        insertions: 0,
+        deletions: 0,
       });
       throw new ApiError(500, `启动更新进程失败：${(error as Error).message}`);
     }
@@ -221,6 +309,13 @@ export async function startUpdate(port: number): Promise<UpdateState> {
       message: initial.message,
       beforeCommit: initial.beforeCommit,
       afterCommit: initial.afterCommit,
+      currentCommit: beforeCommit.slice(0, 7),
+      completedAt: "",
+      commits: [],
+      commitTotal: 0,
+      changedFiles: 0,
+      insertions: 0,
+      deletions: 0,
     };
   } finally {
     startingUpdate = false;
