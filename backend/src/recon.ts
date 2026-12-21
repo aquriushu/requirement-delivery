@@ -1,12 +1,13 @@
 import { join } from "node:path";
 import { requirementDir, writeStepFile, writeStepInput, writeStepOutput } from "./artifacts.ts";
+import { mapRulesFor } from "./codebase-map.ts";
 import { db } from "./db.ts";
 import { defaultExecutor, executorMissing } from "./executor.ts";
 import { requireBaselineForRequirement } from "./project-config.ts";
 import { ApiError, storePath } from "./runtime.ts";
 
 /** 摸底提示词。只读，不改代码，产出 PRD 草稿。 */
-function reconPrompt(input: { title: string; goal: string; prd: string }) {
+function reconPrompt(input: { title: string; goal: string; prd: string; mapRules: string }) {
   const parts = [
     "你是一个资深的需求分析师。现在要对这个项目做一次摸底，然后产出一份 PRD 草稿。",
     "",
@@ -19,6 +20,7 @@ function reconPrompt(input: { title: string; goal: string; prd: string }) {
   if (input.goal.trim()) {
     parts.push("", "## 用户给的一句话目标", input.goal.trim());
   }
+  if (input.mapRules) parts.push("", input.mapRules);
   parts.push(
     "",
     "## 你要做的",
@@ -93,6 +95,7 @@ export async function startRecon(requirementId: number) {
     title: row.title,
     goal: row.goal ?? "",
     prd: row.prd ?? "",
+    mapRules: mapRulesFor(storePath(row.project_path)),
   });
   const projectPath = storePath(row.project_path);
   writeStepInput(projectPath, requirementId, "recon", prompt);

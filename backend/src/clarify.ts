@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { requirementDir, writeStepInput, writeStepOutput } from "./artifacts.ts";
+import { mapRulesFor } from "./codebase-map.ts";
 import { db } from "./db.ts";
 import { defaultExecutor, executorMissing } from "./executor.ts";
 import { requireBaselineForRequirement } from "./project-config.ts";
@@ -49,7 +50,7 @@ function getRequirement(id: number): RequirementRow {
   return row;
 }
 
-function clarifyPrompt(row: RequirementRow) {
+function clarifyPrompt(row: RequirementRow, mapRules: string) {
   const mode = (DECISION_MODES[row.decision_mode as DecisionMode] ?? DECISION_MODES.balanced);
   const parts = [
     "你是一个资深的需求分析师，正在做需求澄清。",
@@ -60,6 +61,7 @@ function clarifyPrompt(row: RequirementRow) {
   if (row.prd?.trim()) parts.push("", "## 业务方给的原始 PRD", row.prd.trim());
   if (row.goal?.trim()) parts.push("", "## 业务方给的一句话目标", row.goal.trim());
   if (row.recon_draft?.trim()) parts.push("", "## 摸底草稿", row.recon_draft.trim());
+  if (mapRules) parts.push("", mapRules);
 
   parts.push(
     "",
@@ -127,7 +129,7 @@ export async function startClarify(requirementId: number) {
     throw new ApiError(400, executorMissing(executor.id));
   }
 
-  const prompt = clarifyPrompt(row);
+  const prompt = clarifyPrompt(row, mapRulesFor(storePath(row.project_path)));
   const projectPath = storePath(row.project_path);
   writeStepInput(projectPath, requirementId, "clarify", prompt);
   const outputFile = join(requirementDir(projectPath, requirementId), "clarify-output.md");

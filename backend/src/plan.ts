@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { requirementDir, writeStepFile, writeStepInput, writeStepOutput } from "./artifacts.ts";
+import { mapRulesFor } from "./codebase-map.ts";
 import { db } from "./db.ts";
 import { defaultExecutor, executorMissing } from "./executor.ts";
 import { requireBaselineForRequirement } from "./project-config.ts";
@@ -18,13 +19,15 @@ function projectPathOf(requirementId: number): string {
   return storePath(row.project_path);
 }
 
-function planPrompt(spec: string): string {
-  return [
+function planPrompt(spec: string, mapRules: string): string {
+  const parts = [
     "你是一个资深的技术负责人。根据下面这一份需求规格，对照当前项目真实代码，写技术方案（plan）。",
     "",
     "只读与本次改动直接相关的代码文件，不要修改任何文件，也不要为了写方案把整个仓库无关目录都扫一遍。",
     "不要把规格再抄一遍。规格里的背景、改什么、不改什么、验收原文，方案里都不要重复。",
-    "",
+  ];
+  if (mapRules) parts.push("", mapRules);
+  parts.push(
     "## 需求规格",
     spec.trim(),
     "",
@@ -56,7 +59,8 @@ function planPrompt(spec: string): string {
     "- 不要把方案缩成一两句摘要，也不要把规格换个说法再写一遍。",
     "- 只输出方案正文，用 Markdown。不要用代码块包裹整体。",
     "- 用中文。",
-  ].join("\n");
+  );
+  return parts.join("\n");
 }
 
 /** 三节必有才算方案。按需章节可以没有。不按字数卡篇幅。 */
@@ -76,7 +80,7 @@ export async function generatePlan(requirementId: number) {
     throw new ApiError(400, executorMissing(executor.id));
   }
 
-  const prompt = planPrompt(spec.content);
+  const prompt = planPrompt(spec.content, mapRulesFor(projectPathOf(requirementId)));
   const projectPath = projectPathOf(requirementId);
   writeStepInput(projectPath, requirementId, "plan", prompt);
   const outputFile = join(requirementDir(projectPath, requirementId), "plan-output.md");

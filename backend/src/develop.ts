@@ -2,6 +2,13 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, realpathSync } from
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { requirementDir, writeStepInput, writeStepOutput } from "./artifacts.ts";
+import {
+  checkMap,
+  commitMap,
+  describeChanges,
+  prepareMapForRequirement,
+  writeBackToMap,
+} from "./codebase-map.ts";
 import { db } from "./db.ts";
 import { defaultExecutor, executorMissing } from "./executor.ts";
 import { effectiveConfig } from "./project-config.ts";
@@ -117,27 +124,74 @@ export async function prepareWorktree(projectPath: string, requirementId: number
   return { baseline, branch, worktree };
 }
 
-function developPrompt(plan: string) {
-  return [
+/** 当前 HEAD，用于计算本次需求带来的改动。 */
+async function headOf(workspace: string): Promise<string> {
+  const result = await git(workspace, ["rev-parse", "HEAD"]);
+  return result.code === 0 ? result.stdout.trim() : "";
+}
+
+/** 已答的问答，作为地图刷新时可采信的事实。 */
+function answeredQuestions(requirementId: number): string[] {
+  const rows = db
+    .prepare(
+      "SELECT title, question, answer FROM questions WHERE requirement_id = ? AND status = 'answered' AND answer IS NOT NULL",
+    )
+    .all(requirementId) as { title: string; question: string; answer: string }[];
+  return rows.map((row) => `${row.title}：${row.answer}`).filter((item) => item.trim());
+}
+
+/** 地图里的待确认项转成澄清问题，需求退回「澄清」。 */
+function blockForMapQuestions(requirementId: number, detail: string) {
+  const existing = db
+    .prepare("SELECT COALESCE(MAX(seq), 0) AS maxSeq FROM questions WHERE requirement_id = ?")
+    .get(requirementId) as { maxSeq: number };
+  let seq = existing.maxSeq + 1;
+  const insert = db.prepare(
+    `INSERT INTO questions (requirement_id, seq, title, question, why, recommendation, authority, status)
+     VALUES (?, ?, ?, ?, ?, ?, 'needs_user_input', 'pending')`,
+  );
+  db.exec("BEGIN");
+  try {
+    for (const line of detail.split(/\r?\n/)) {
+      const value = line.trim();
+      if (!value) continue;
+      insert.run(requirementId, seq++, "代码地图待确认", value, "地图里这条无法从代码确认，需求依赖它", null);
+    }
+    db.prepare("UPDATE requirements SET status = ?, clarify_state = ? WHERE id = ?").run(
+      "澄清",
+      "waiting",
+      requirementId,
+    );
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function developPrompt(plan: string, mapRules: string) {
+  const parts = [
     "你是负责实现的开发。按照下面的方案改代码。",
     "",
     "只改方案里写到的内容。不要扩大范围，不要顺手重构。",
     "不要提交，不要推送。",
     "改完后用中文列出改过的文件。直接写结果，不要写开场白。",
-    "",
-    "## 方案",
-    plan.trim(),
-  ].join("\n");
+  ];
+  if (mapRules) parts.push("", mapRules);
+  parts.push("", "## 方案", plan.trim());
+  return parts.join("\n");
 }
 
 export async function startDevelop(requirementId: number) {
   const row = db
     .prepare(
-      `SELECT r.status, r.project_id, p.path AS project_path
+      `SELECT r.status, r.project_id, r.title, p.path AS project_path, p.name AS project_name
        FROM requirements r JOIN projects p ON p.id = r.project_id
        WHERE r.id = ?`,
     )
-    .get(requirementId) as { status: string; project_id: number; project_path: string } | undefined;
+    .get(requirementId) as
+    | { status: string; project_id: number; title: string; project_path: string; project_name: string }
+    | undefined;
   if (!row) throw new ApiError(404, "需求不存在");
   if (row.status !== "开发") throw new ApiError(400, "先通过检查，才能开发");
 
@@ -156,11 +210,51 @@ export async function startDevelop(requirementId: number) {
 
   const projectPath = storePath(row.project_path);
   const place = await prepareWorktree(projectPath, requirementId, config.baselineBranch);
-  const prompt = developPrompt(plan.content);
-  writeStepInput(projectPath, requirementId, "develop", prompt);
-  const outputFile = join(requirementDir(projectPath, requirementId), "develop-output.md");
+
+  const requirementText = [row.title, plan.content].filter(Boolean).join("\n\n");
+  const sinceCommit = await headOf(place.worktree);
+  const changes = await describeChanges(place.worktree, sinceCommit);
+  const answers = answeredQuestions(requirementId);
 
   db.prepare("UPDATE requirements SET develop_error = NULL WHERE id = ?").run(requirementId);
+
+  let mapPreparation;
+  try {
+    mapPreparation = await prepareMapForRequirement({
+      workspace: place.worktree,
+      projectName: row.project_name,
+      requirement: requirementText,
+      changedFiles: changes.files,
+      diffSummary: changes.summary,
+      answers,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    db.prepare("UPDATE requirements SET develop_error = ? WHERE id = ?").run(`代码地图：${message}`, requirementId);
+    throw error;
+  }
+
+  if (mapPreparation.blocked) {
+    const message = `代码地图还有待确认项，需要你先回答：\n${mapPreparation.message}`;
+    blockForMapQuestions(requirementId, mapPreparation.message);
+    db.prepare("UPDATE requirements SET develop_error = ? WHERE id = ?").run(message, requirementId);
+    throw new ApiError(409, message);
+  }
+
+  if (mapPreparation.action !== "none") {
+    await commitMap(place.worktree, `docs: 更新代码地图（需求 #${requirementId}）`);
+  }
+
+  const mapRules = existsSync(join(place.worktree, "docs", "codebase-map", "INDEX.md"))
+    ? [
+        "## 代码地图",
+        "这个项目有 docs/codebase-map/INDEX.md。先读它，再按本次需求最多读 1~2 个直接相关的主题，之后只打开必要的锚点源码。",
+        "不要一次读完整份地图。涉及具体代码仍要打开锚点确认。",
+      ].join("\n")
+    : "";
+  const prompt = developPrompt(plan.content, mapRules);
+  writeStepInput(projectPath, requirementId, "develop", prompt);
+  const outputFile = join(requirementDir(projectPath, requirementId), "develop-output.md");
   const result = await executor.run({
     prompt,
     workspace: place.worktree,
@@ -175,6 +269,19 @@ export async function startDevelop(requirementId: number) {
       requirementId,
     );
     throw new ApiError(502, result.error ?? "开发失败");
+  }
+
+  try {
+    const afterChanges = await describeChanges(place.worktree, sinceCommit);
+    await writeBackToMap({
+      workspace: place.worktree,
+      summary: result.text,
+      changedFiles: afterChanges.files,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    db.prepare("UPDATE requirements SET develop_error = ? WHERE id = ?").run(`地图写回失败：${message}`, requirementId);
+    throw new ApiError(502, `地图写回失败：${message}`);
   }
 
   db.prepare("UPDATE requirements SET status = ?, develop_error = NULL WHERE id = ?").run(
