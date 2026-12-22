@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { db } from "./db.ts";
+import { autoRunningCount } from "./auto.ts";
 import { ApiError } from "./runtime.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -49,9 +50,13 @@ export async function trackRequirementTask<T>(fn: () => Promise<T>): Promise<T> 
 
 function hasRunningRequirement(): boolean {
   if (activeTasks > 0) return true;
+  // 自动执行中的需求也算“有需求在运行”
+  if (autoRunningCount() > 0) return true;
   const row = db
     .prepare(
-      "SELECT 1 FROM requirements WHERE recon_state = 'running' OR clarify_state = 'running' LIMIT 1",
+      `SELECT 1 FROM requirements
+       WHERE recon_state = 'running' OR clarify_state = 'running' OR auto_state = 'running'
+       LIMIT 1`,
     )
     .get();
   return Boolean(row);

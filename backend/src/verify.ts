@@ -4,7 +4,7 @@ import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { writeStepFile } from "./artifacts.ts";
 import { db } from "./db.ts";
-import { effectiveConfig, type WorkflowConfig } from "./project-config.ts";
+import { effectiveConfig, minutesFrom, type WorkflowConfig } from "./project-config.ts";
 import { defaultExecutor, executorMissing } from "./executor.ts";
 import { ApiError, storePath } from "./runtime.ts";
 
@@ -105,10 +105,14 @@ function runCommand(cwd: string, command: string, timeoutMs: number): Promise<Co
   });
 }
 
-export async function executeCommands(cwd: string, commands: string[]): Promise<CommandResult[]> {
+export async function executeCommands(
+  cwd: string,
+  commands: string[],
+  timeoutMs: number = 60 * 60 * 1000,
+): Promise<CommandResult[]> {
   const results: CommandResult[] = [];
   for (const command of commands) {
-    const result = await runCommand(cwd, command, 5 * 60 * 1000);
+    const result = await runCommand(cwd, command, timeoutMs);
     results.push(result);
     if (result.code !== 0) break;
   }
@@ -193,7 +197,10 @@ export async function startVerify(requirementId: number) {
   const workflowPath = join(worktree, "docs", "workflow.md");
   const workflow = existsSync(workflowPath) ? readFileSync(workflowPath, "utf8") : "";
   const fallback = parseWorkflow(workflow);
-  const check = mergeCheck(await effectiveConfig(row.project_id), fallback);
+  const config = await effectiveConfig(row.project_id);
+  const check = mergeCheck(config, fallback);
+  const verifyTimeout = minutesFrom(config, "verifyTimeoutMinutes") * 60 * 1000;
+  const agentTimeout = minutesFrom(config, "agentTimeoutMinutes") * 60 * 1000;
 
   if (check.commands.length === 0) {
     const message =
@@ -203,7 +210,7 @@ export async function startVerify(requirementId: number) {
   }
 
   const executor = defaultExecutor();
-  let results = await executeCommands(worktree, check.commands);
+  let results = await executeCommands(worktree, check.commands, verifyTimeout);
   let failed = results.some((item) => item.code !== 0);
 
   for (let attempt = 1; failed && attempt <= 3; attempt += 1) {
@@ -219,8 +226,8 @@ export async function startVerify(requirementId: number) {
       "",
       formatLog(results),
     ].join("\n");
-    await executor.run({ prompt, workspace: worktree, mode: "write" });
-    results = await executeCommands(worktree, check.commands);
+    await executor.run({ prompt, workspace: worktree, mode: "write", timeoutMs: agentTimeout });
+    results = await executeCommands(worktree, check.commands, verifyTimeout);
     failed = results.some((item) => item.code !== 0);
   }
 

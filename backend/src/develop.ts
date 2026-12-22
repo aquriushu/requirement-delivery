@@ -12,7 +12,7 @@ import {
 import { db } from "./db.ts";
 import { renderCommitMessage } from "./commit-message.ts";
 import { defaultExecutor, executorMissing } from "./executor.ts";
-import { effectiveConfig } from "./project-config.ts";
+import { effectiveConfig, minutesFrom, type WorkflowConfig } from "./project-config.ts";
 import { ApiError, storePath } from "./runtime.ts";
 import { latestDocument } from "./spec.ts";
 
@@ -270,6 +270,7 @@ export async function startDevelop(requirementId: number) {
     workspace: place.worktree,
     mode: "write",
     outputFile,
+    timeoutMs: minutesFrom(config, "agentTimeoutMinutes") * 60 * 1000,
   });
   writeStepOutput(projectPath, requirementId, "develop", result.text || result.error || "");
 

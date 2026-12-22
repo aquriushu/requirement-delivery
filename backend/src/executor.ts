@@ -123,7 +123,7 @@ const cursor: Executor = {
   id: "cursor",
   label: "Cursor",
   command: findCursorAgent,
-  run({ prompt, workspace, mode = "plan", timeoutMs = 20 * 60 * 1000, outputFile }) {
+  run({ prompt, workspace, mode = "plan", timeoutMs = 60 * 60 * 1000, outputFile }) {
     const command = findCursorAgent();
     if (!command) {
       return Promise.resolve({
@@ -230,7 +230,7 @@ const omp: Executor = {
   id: "omp",
   label: "Oh My Pi",
   command: findOmp,
-  run({ prompt, workspace, mode = "plan", timeoutMs = 20 * 60 * 1000, outputFile }) {
+  run({ prompt, workspace, mode = "plan", timeoutMs = 60 * 60 * 1000, outputFile }) {
     const command = findOmp();
     if (!command) {
       return Promise.resolve({ ok: false, text: "", error: executorMissing("omp") });
@@ -395,7 +395,7 @@ const claude: Executor = {
   id: "claude",
   label: "Claude Code",
   command: findClaude,
-  run({ prompt, workspace, mode = "plan", timeoutMs = 20 * 60 * 1000, outputFile }) {
+  run({ prompt, workspace, mode = "plan", timeoutMs = 60 * 60 * 1000, outputFile }) {
     const command = findClaude();
     if (!command) return Promise.resolve({ ok: false, text: "", error: executorMissing("claude") });
     const args = ["-p", "--output-format", "json"];
@@ -420,7 +420,7 @@ const codex: Executor = {
   id: "codex",
   label: "Codex",
   command: findCodex,
-  run({ prompt, workspace, mode = "plan", timeoutMs = 20 * 60 * 1000, outputFile }) {
+  run({ prompt, workspace, mode = "plan", timeoutMs = 60 * 60 * 1000, outputFile }) {
     const command = findCodex();
     if (!command) return Promise.resolve({ ok: false, text: "", error: executorMissing("codex") });
     const args = ["exec", "--json", "--cd", workspace, "--sandbox", mode === "write" ? "workspace-write" : "read-only", "-"];

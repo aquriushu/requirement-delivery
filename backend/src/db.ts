@@ -58,6 +58,9 @@ addColumnIfMissing("requirements", "verify_error", "TEXT");
 addColumnIfMissing("requirements", "delivery_error", "TEXT");
 addColumnIfMissing("requirements", "kind", "TEXT NOT NULL DEFAULT 'feature'");
 addColumnIfMissing("requirements", "ticket", "TEXT");
+addColumnIfMissing("requirements", "auto_state", "TEXT");
+addColumnIfMissing("requirements", "auto_step", "TEXT");
+addColumnIfMissing("requirements", "auto_message", "TEXT");
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS questions (
@@ -77,6 +80,8 @@ db.exec(`
 `);
 
 db.exec("CREATE INDEX IF NOT EXISTS idx_questions_req ON questions(requirement_id, status)");
+
+addColumnIfMissing("questions", "options", "TEXT");
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS decisions (

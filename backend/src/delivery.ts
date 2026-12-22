@@ -32,7 +32,7 @@ function git(cwd: string, args: string[]): Promise<{ code: number; stdout: strin
 function getRequirement(id: number) {
   const row = db
     .prepare(
-      `SELECT r.id, r.project_id, r.title, r.status, r.kind, r.ticket, p.path AS project_path
+      `SELECT r.id, r.project_id, r.title, r.status, r.kind, r.ticket, r.auto_state, p.path AS project_path
        FROM requirements r JOIN projects p ON p.id = r.project_id
        WHERE r.id = ?`,
     )
@@ -44,6 +44,7 @@ function getRequirement(id: number) {
         status: string;
         kind: string | null;
         ticket: string | null;
+        auto_state: string | null;
         project_path: string;
       }
     | undefined;
@@ -317,6 +318,35 @@ export function reopenToDevelop(requirementId: number, note: string) {
     throw error;
   }
   return { status: "开发" };
+}
+
+/** 删除需求：连带 worktree、过程目录、远程 feature 分支和所有关联记录。 */
+export async function deleteRequirement(requirementId: number) {
+  const row = getRequirement(requirementId);
+  if (row.auto_state === "running") {
+    throw new ApiError(409, "需求正在自动执行，请稍后再删除");
+  }
+
+  const worktree = join(row.projectPath, ".worktrees", String(requirementId));
+  if (existsSync(worktree)) {
+    const removed = await git(row.projectPath, ["worktree", "remove", "--force", worktree]);
+    if (removed.code !== 0) {
+      // 不是 git worktree 时直接删目录
+      rmSync(worktree, { recursive: true, force: true });
+      await git(row.projectPath, ["worktree", "prune"]);
+    }
+  }
+  const localDir = join(row.projectPath, ".local", String(requirementId));
+  if (existsSync(localDir)) rmSync(localDir, { recursive: true, force: true });
+
+  const remote = await git(row.projectPath, ["remote"]);
+  if (remote.code === 0 && remote.stdout.trim()) {
+    // 尽力删除远程分支，失败忽略
+    await git(row.projectPath, ["push", "origin", "--delete", `feature/${requirementId}`]);
+  }
+
+  db.prepare("DELETE FROM requirements WHERE id = ?").run(requirementId);
+  return { ok: true };
 }
 
 /** 已完成的需求，人点「归档并清理」后删除 worktree、.local 过程文件和远程 feature 分支。 */

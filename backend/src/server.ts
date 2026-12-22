@@ -13,6 +13,14 @@ import {
 } from "./board.ts";
 import { pickFolder, warmWindowsPicker } from "./folder-picker.ts";
 import { normalizeKind } from "./commit-message.ts";
+import {
+  clearAuto,
+  continueAfterAnswers,
+  continueAfterReopen,
+  continueAfterReview,
+  recoverStaleAutoRuns,
+  startAuto,
+} from "./auto.ts";
 import { projectConfig, saveProjectConfig } from "./project-config.ts";
 import { executorStatus, setSelectedExecutor } from "./executor.ts";
 import { startRecon } from "./recon.ts";
@@ -38,6 +46,7 @@ import {
   mergeToVerifyBranch,
   pushFeature,
   reopenToDevelop,
+  deleteRequirement,
 } from "./delivery.ts";
 import { documentHistory, generateSpec, latestDocument } from "./spec.ts";
 import { getUpdateStatus, startUpdate, trackRequirementTask } from "./update.ts";
@@ -109,7 +118,7 @@ app.post("/api/requirements", async (request) => {
   };
   if (!body?.projectId) throw new ApiError(400, "请选择所属项目");
   if (!body?.title?.trim()) throw new ApiError(400, "请填写需求标题");
-  return addRequirement(
+  const created = addRequirement(
     Number(body.projectId),
     body.title,
     body.prd ?? "",
@@ -117,6 +126,19 @@ app.post("/api/requirements", async (request) => {
     normalizeKind(body.kind),
     body.ticket ?? "",
   );
+  // 创建成功后自动开始执行
+  startAuto(created.id);
+  return created;
+});
+
+app.post("/api/requirements/:id/auto", async (request) => {
+  const id = Number((request.params as { id: string }).id);
+  return startAuto(id);
+});
+
+app.delete("/api/requirements/:id", async (request) => {
+  const id = Number((request.params as { id: string }).id);
+  return deleteRequirement(id);
 });
 
 app.get("/api/requirements/:id", async (request) => {
@@ -159,7 +181,23 @@ app.post("/api/questions/:id/answer", async (request) => {
   const id = Number((request.params as { id: string }).id);
   const body = request.body as { answer?: string };
   if (!body?.answer?.trim()) throw new ApiError(400, "请填写回答");
-  answerQuestion(id, body.answer);
+  const requirementId = answerQuestion(id, body.answer);
+  // 答完最后一题就自动继续生成规格/方案
+  if (typeof requirementId === "number") continueAfterAnswers(requirementId);
+  return { ok: true };
+});
+
+app.post("/api/questions/answers", async (request) => {
+  const body = request.body as { answers?: { id?: number; answer?: string }[] };
+  const list = Array.isArray(body?.answers) ? body.answers : [];
+  if (list.length === 0) throw new ApiError(400, "没有要提交的回答");
+  let requirementId: number | undefined;
+  for (const item of list) {
+    if (!item?.id || !item.answer?.trim()) continue;
+    const rid = answerQuestion(Number(item.id), item.answer);
+    if (typeof rid === "number") requirementId = rid;
+  }
+  if (requirementId !== undefined) continueAfterAnswers(requirementId);
   return { ok: true };
 });
 
@@ -190,7 +228,9 @@ app.post("/api/requirements/:id/review", async (request) => {
   const id = Number((request.params as { id: string }).id);
   const body = request.body as { result?: string; note?: string };
   if (!body?.result) throw new ApiError(400, "请选择通过、打回规格或打回方案");
-  return submitReview(id, body.result, body.note ?? "");
+  const result = submitReview(id, body.result, body.note ?? "");
+  continueAfterReview(id);
+  return result;
 });
 
 app.post("/api/requirements/:id/develop", async (request) => {
@@ -239,12 +279,16 @@ app.post("/api/requirements/:id/complete", async (request) => {
 app.post("/api/requirements/:id/reopen", async (request) => {
   const id = Number((request.params as { id: string }).id);
   const body = (request.body as { note?: string } | undefined) ?? {};
-  return reopenToDevelop(id, body.note ?? "");
+  const result = reopenToDevelop(id, body.note ?? "");
+  continueAfterReopen(id);
+  return result;
 });
 
 app.post("/api/requirements/:id/archive", async (request) => {
   const id = Number((request.params as { id: string }).id);
-  return archiveRequirement(id);
+  const result = await archiveRequirement(id);
+  clearAuto(id);
+  return result;
 });
 
 app.get("/api/requirements/:id/documents/:kind", async (request) => {
@@ -262,6 +306,9 @@ if (existsSync(staticRoot)) {
 }
 
 await app.listen({ port, host: "0.0.0.0" });
+
+// 服务重启后残留的自动执行状态改成 error，让用户点“继续”
+recoverStaleAutoRuns();
 
 // 后台预热 Windows 选目录程序，避免第一次点击才编译或冷启动
 void warmWindowsPicker();

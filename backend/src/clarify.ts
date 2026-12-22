@@ -75,7 +75,12 @@ function clarifyPrompt(row: RequirementRow, mapRules: string) {
     "- `upstream`：上游已有明确约定（PRD 原文、公司规范、既有接口契约）。必须给出 `source` 指出出处。",
     "- `project_evidence`：项目代码或文档能唯一确定。必须给出 `source` 指出具体文件路径。",
     "- `agent_authority`：属于技术选择，你有权决定。必须给出你选的 `decision` 和 `reason`。",
-    "- `needs_user_input`：属于业务语义，只有业务方知道。必须给出 `why`（为什么必须问）和 `recommendation`（你建议的答案）。",
+    "- `needs_user_input`：属于业务语义，只有业务方知道。必须给出 `why`（为什么必须问）、`recommendation`（你建议的答案）和 `options`（2~4 个互斥候选）。",
+    "",
+    "## 选项卡片要求",
+    "- 每个 needs_user_input 项必须给 `options`：2~4 个互斥候选，每项 `{\"text\":\"主文案\",\"sub\":\"副说明\",\"recommended\":true|false}`。",
+    "- 恰好一项 `recommended` 为 true，且该项 text 必须与 `recommendation` 一致。",
+    "- 如果是完全开放的填空问题（没有可选候选），`options` 可以是空数组 `[]`。",
     "",
     "## 硬性要求",
     "- 只读代码，不要修改任何文件。",
@@ -86,7 +91,7 @@ function clarifyPrompt(row: RequirementRow, mapRules: string) {
     "",
     "## 输出格式",
     "只输出一个 JSON 对象，不要任何解释、不要代码块标记：",
-    '{"items":[{"authority":"needs_user_input","title":"简短标题","question":"完整问题","why":"为什么必须问","recommendation":"建议答案"},{"authority":"agent_authority","title":"简短标题","decision":"你定的结论","reason":"为什么这么定"},{"authority":"project_evidence","title":"简短标题","decision":"结论","source":"backend/src/xxx.ts","reason":"依据"}]}',
+    '{"items":[{"authority":"needs_user_input","title":"简短标题","question":"完整问题","why":"为什么必须问","recommendation":"建议答案","options":[{"text":"建议答案","sub":"为什么推荐","recommended":true},{"text":"另一种做法","sub":"代价说明","recommended":false}]},{"authority":"agent_authority","title":"简短标题","decision":"你定的结论","reason":"为什么这么定"},{"authority":"project_evidence","title":"简短标题","decision":"结论","source":"backend/src/xxx.ts","reason":"依据"}]}',
   );
   return parts.join("\n");
 }
@@ -108,16 +113,53 @@ function extractJson(text: string): unknown {
   }
 }
 
+type RawOption = { text?: string; sub?: string; recommended?: boolean };
+
 type RawItem = {
   authority?: string;
   title?: string;
   question?: string;
   why?: string;
   recommendation?: string;
+  options?: RawOption[];
   decision?: string;
   reason?: string;
   source?: string;
 };
+
+export type QuestionOption = { text: string; sub: string; recommended: boolean };
+
+/** 清洗模型给的选项：text 非空、最多 6 个，保证恰好有一项被标为推荐。 */
+export function cleanOptions(raw: unknown, recommendation: string): QuestionOption[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const cleaned: QuestionOption[] = [];
+  for (const item of list.slice(0, 6)) {
+    if (!item || typeof item !== "object") continue;
+    const option = item as RawOption;
+    const text = String(option.text ?? "").trim();
+    if (!text) continue;
+    cleaned.push({
+      text,
+      sub: String(option.sub ?? "").trim(),
+      recommended: option.recommended === true,
+    });
+  }
+  if (cleaned.length === 0) return [];
+
+  const recommendedCount = cleaned.filter((item) => item.recommended).length;
+  if (recommendedCount === 0) {
+    // 没有推荐标记时补一项：优先与 recommendation 文本一致的那个
+    const matchIndex = cleaned.findIndex((item) => item.text === recommendation.trim());
+    cleaned[matchIndex >= 0 ? matchIndex : 0].recommended = true;
+  } else if (recommendedCount > 1) {
+    let kept = false;
+    for (const item of cleaned) {
+      if (item.recommended && !kept) kept = true;
+      else item.recommended = false;
+    }
+  }
+  return cleaned;
+}
 
 const VALID_AUTHORITIES = new Set(["upstream", "project_evidence", "agent_authority", "needs_user_input"]);
 
@@ -175,8 +217,8 @@ export async function startClarify(requirementId: number) {
 
   let seq = nextSeq();
   const insertQuestion = db.prepare(
-    `INSERT INTO questions (requirement_id, seq, title, question, why, recommendation, authority, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO questions (requirement_id, seq, title, question, why, recommendation, authority, status, options)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const insertDecision = db.prepare(
     `INSERT INTO decisions (requirement_id, title, decision, reason, authority, source)
@@ -196,6 +238,7 @@ export async function startClarify(requirementId: number) {
         (item.recommendation ?? "").trim() || null,
         authority,
         "pending",
+        JSON.stringify(cleanOptions(item.options, (item.recommendation ?? "").trim())),
       );
     } else {
       insertDecision.run(
@@ -218,9 +261,9 @@ export async function startClarify(requirementId: number) {
 }
 
 export function questions(requirementId: number) {
-  return db
+  const rows = db
     .prepare(
-      `SELECT id, seq, title, question, why, recommendation, answer, authority, status
+      `SELECT id, seq, title, question, why, recommendation, answer, authority, status, options
        FROM questions WHERE requirement_id = ? ORDER BY seq`,
     )
     .all(requirementId) as {
@@ -233,7 +276,32 @@ export function questions(requirementId: number) {
     answer: string | null;
     authority: string;
     status: string;
+    options: string | null;
   }[];
+
+  return rows.map((row) => {
+    let options: QuestionOption[] = [];
+    if (row.options) {
+      try {
+        const parsed = JSON.parse(row.options) as QuestionOption[];
+        if (Array.isArray(parsed)) options = parsed;
+      } catch {
+        options = [];
+      }
+    }
+    return {
+      id: row.id,
+      seq: row.seq,
+      title: row.title,
+      question: row.question,
+      why: row.why,
+      recommendation: row.recommendation,
+      answer: row.answer,
+      authority: row.authority,
+      status: row.status,
+      options,
+    };
+  });
 }
 
 export function decisions(requirementId: number) {
@@ -253,9 +321,9 @@ export function decisions(requirementId: number) {
   }[];
 }
 
-export function answerQuestion(questionId: number, answer: string) {
-  const row = db.prepare("SELECT id, status FROM questions WHERE id = ?").get(questionId) as
-    | { id: number; status: string }
+export function answerQuestion(questionId: number, answer: string): number | undefined {
+  const row = db.prepare("SELECT id, requirement_id, status FROM questions WHERE id = ?").get(questionId) as
+    | { id: number; requirement_id: number; status: string }
     | undefined;
   if (!row) throw new ApiError(404, "问题不存在");
   db.prepare("UPDATE questions SET answer = ?, status = ?, answered_at = datetime('now') WHERE id = ?").run(
@@ -263,6 +331,7 @@ export function answerQuestion(questionId: number, answer: string) {
     "answered",
     questionId,
   );
+  return row.requirement_id;
 }
 
 export function setDecisionMode(requirementId: number, mode: string) {

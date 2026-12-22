@@ -18,6 +18,10 @@ export type WorkflowConfig = {
   commitTypeFix: string;
   commitTypeNoPrd: string;
   commitAllowedTypes: string;
+  /** 每条验证命令的超时分钟数。 */
+  verifyTimeoutMinutes: string;
+  /** 开发/修复 AI 单次执行超时分钟数。 */
+  agentTimeoutMinutes: string;
   verifyCommands: string;
   allowLocalStart: string;
   startCommand: string;
@@ -62,6 +66,8 @@ export const CONFIG_FIELDS: ConfigField[] = [
   { key: "commitTypeFix", label: "Bug 修复类型", kind: "text", hint: "Bug 修复用的 type，默认 fix" },
   { key: "commitTypeNoPrd", label: "无 PRD 小改动类型", kind: "text", hint: "无 PRD 小改动用的 type，默认 chore" },
   { key: "commitAllowedTypes", label: "允许的提交类型", kind: "text", hint: "逗号分隔，校验时限定 type" },
+  { key: "verifyTimeoutMinutes", label: "验证命令超时（分钟）", kind: "text", hint: "每条推送前必跑命令最多跑多久，默认 60" },
+  { key: "agentTimeoutMinutes", label: "开发 AI 超时（分钟）", kind: "text", hint: "开发和修复 AI 单次最多跑多久，默认 60" },
   { key: "verifyCommands", label: "推送前必跑命令", kind: "text", hint: "一行一条，本地验证按顺序跑" },
   { key: "allowLocalStart", label: "能否本地启动", kind: "text", hint: "填「能」或「不能」" },
   { key: "startCommand", label: "启动命令", kind: "text", hint: "端口用 {port} 占位" },
@@ -76,6 +82,8 @@ export const COMMIT_DEFAULTS: Record<string, string> = {
   commitTypeFix: "fix",
   commitTypeNoPrd: "chore",
   commitAllowedTypes: "feat,fix,refactor,chore,docs,test,style",
+  verifyTimeoutMinutes: "60",
+  agentTimeoutMinutes: "60",
 };
 
 export const DEFAULT_CONFIG: WorkflowConfig = {
@@ -91,6 +99,8 @@ export const DEFAULT_CONFIG: WorkflowConfig = {
   commitTypeFix: COMMIT_DEFAULTS.commitTypeFix,
   commitTypeNoPrd: COMMIT_DEFAULTS.commitTypeNoPrd,
   commitAllowedTypes: COMMIT_DEFAULTS.commitAllowedTypes,
+  verifyTimeoutMinutes: COMMIT_DEFAULTS.verifyTimeoutMinutes,
+  agentTimeoutMinutes: COMMIT_DEFAULTS.agentTimeoutMinutes,
   verifyCommands: "",
   allowLocalStart: "",
   startCommand: "",
@@ -110,6 +120,8 @@ const EMPTY: WorkflowConfig = {
   commitTypeFix: "",
   commitTypeNoPrd: "",
   commitAllowedTypes: "",
+  verifyTimeoutMinutes: "",
+  agentTimeoutMinutes: "",
   verifyCommands: "",
   allowLocalStart: "",
   startCommand: "",
@@ -130,6 +142,8 @@ const ALIASES: Record<keyof WorkflowConfig, string[]> = {
   commitTypeFix: ["Bug 修复类型", "Bug 类型"],
   commitTypeNoPrd: ["无 PRD 小改动类型", "无PRD类型"],
   commitAllowedTypes: ["允许的提交类型", "提交类型白名单"],
+  verifyTimeoutMinutes: ["验证命令超时", "验证超时分钟", "验证超时"],
+  agentTimeoutMinutes: ["开发 AI 超时", "开发超时分钟", "开发超时"],
   verifyCommands: ["推送前本地必须跑通的命令", "推送前必跑命令", "本地必须跑通的命令"],
   allowLocalStart: ["能否在本地启动并验证功能", "能否在本地启动", "能否本地启动"],
   startCommand: ["启动命令"],
@@ -390,9 +404,17 @@ export async function saveProjectConfig(id: number, input: Partial<WorkflowConfi
   return projectConfig(id);
 }
 
-/** 开发、推送、合入都要用的生效值。 */
+/** 开发/推送/合入都要用的生效值。 */
 export async function effectiveConfig(projectId: number): Promise<WorkflowConfig> {
   return (await projectConfig(projectId)).config;
+}
+
+/** 从配置读分钟数，非法或空值回退 60 分钟。 */
+export function minutesFrom(config: WorkflowConfig, key: "verifyTimeoutMinutes" | "agentTimeoutMinutes"): number {
+  const raw = (config[key] ?? "").trim();
+  const value = Number(raw);
+  if (!raw || !Number.isFinite(value) || value <= 0) return 60;
+  return Math.floor(value);
 }
 
 /** 基线分支没确认前，不允许走任何一步。 */

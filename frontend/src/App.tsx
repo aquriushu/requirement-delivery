@@ -19,8 +19,32 @@ type RequirementDetail = {
   developError: string;
   verifyError: string;
   deliveryError: string;
+  autoState: string;
+  autoStep: string;
+  autoMessage: string;
   steps: string[];
 };
+
+const AUTO_STEP_LABELS: Record<string, string> = {
+  recon: "摸底",
+  clarify: "澄清",
+  spec: "生成规格",
+  plan: "生成方案",
+  develop: "开发",
+  verify: "本地验证",
+  push: "推送 feature",
+  review: "检查",
+  merge: "等待合入",
+  deploy: "部署",
+  live: "真机验证",
+  done: "完成",
+};
+
+function autoStepLabel(step: string): string {
+  return AUTO_STEP_LABELS[step] ?? (step || "执行");
+}
+
+type QuestionOption = { text: string; sub: string; recommended: boolean };
 
 type QuestionItem = {
   id: number;
@@ -32,6 +56,7 @@ type QuestionItem = {
   answer: string | null;
   authority: string;
   status: string;
+  options: QuestionOption[];
 };
 
 type ReviewItem = {
@@ -77,6 +102,8 @@ const CONFIG_FIELDS: ConfigFieldMeta[] = [
   { key: "commitTypeFix", label: "Bug 修复类型", kind: "text", hint: "Bug 修复用的 type，默认 fix" },
   { key: "commitTypeNoPrd", label: "无 PRD 小改动类型", kind: "text", hint: "无 PRD 小改动用的 type，默认 chore" },
   { key: "commitAllowedTypes", label: "允许的提交类型", kind: "text", hint: "逗号分隔，校验时限定 type" },
+  { key: "verifyTimeoutMinutes", label: "验证命令超时（分钟）", kind: "text", hint: "每条推送前必跑命令最多跑多久，默认 60" },
+  { key: "agentTimeoutMinutes", label: "开发 AI 超时（分钟）", kind: "text", hint: "开发和修复 AI 单次最多跑多久，默认 60" },
   { key: "verifyCommands", label: "推送前必跑命令", kind: "text", hint: "一行一条，本地验证按顺序跑" },
   { key: "allowLocalStart", label: "能否本地启动", kind: "text", hint: "填「能」或「不能」" },
   { key: "startCommand", label: "启动命令", kind: "text", hint: "端口用 {port} 占位" },
@@ -275,6 +302,8 @@ export function App() {
   const [questions, setQuestions] = useState<QuestionItem[]>([]);
   const [decisions, setDecisions] = useState<DecisionItem[]>([]);
   const [answerDrafts, setAnswerDrafts] = useState<Record<number, string>>({});
+  const [pendingChoices, setPendingChoices] = useState<Record<number, string>>({});
+  const [otherTexts, setOtherTexts] = useState<Record<number, string>>({});
   const [modes, setModes] = useState<DecisionModeOption[]>([]);
   const [activeTab, setActiveTab] = useState<"doc" | "questions" | "decisions" | "spec" | "plan" | "review" | "evidence">("doc");
   const [spec, setSpec] = useState<{ content: string; revision: number } | null>(null);
@@ -356,6 +385,79 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  // 自动执行中每 1.5 秒刷新详情和相关面板
+  useEffect(() => {
+    if (!detail || detail.autoState !== "running" || selectedReqId === null) return;
+    const timer = window.setInterval(() => {
+      const id = selectedReqId;
+      void (async () => {
+        try {
+          const response = await fetch(`/api/requirements/${id}`);
+          if (response.ok) setDetail((await response.json()) as RequirementDetail);
+          await loadQuestions(id);
+          await loadSpec(id);
+          await loadPlan(id);
+          await loadReviews(id);
+          await loadEvidences(id);
+          await fetchBoard();
+        } catch {
+          // 轮询失败下次再试
+        }
+      })();
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [detail?.autoState, selectedReqId]);
+
+  async function runAuto(id: number, projId?: number) {
+    setError("");
+    try {
+      const response = await fetch(`/api/requirements/${id}/auto`, { method: "POST" });
+      if (!response.ok) {
+        setError(await readError(response));
+        return;
+      }
+      await openRequirement(id, projId);
+    } catch {
+      setError("网络错误，无法继续自动执行。");
+    }
+  }
+
+  async function handleDeleteRequirement() {
+    if (!detail) return;
+    const confirmed = window.confirm(
+      `确定删除需求「${detail.title}」吗？\n会删除需求记录、本地工作目录和过程文件，以及远程 feature/${detail.id} 分支（若存在），不可恢复。`,
+    );
+    if (!confirmed) return;
+    const target = detail;
+    setError("");
+    try {
+      const response = await fetch(`/api/requirements/${target.id}`, { method: "DELETE" });
+      if (!response.ok) {
+        setError(await readError(response));
+        return;
+      }
+      setDetail(null);
+      setSelectedReqId(null);
+      setQuestions([]);
+      setDecisions([]);
+      setSpec(null);
+      setPlan(null);
+      setReviews([]);
+      setEvidences([]);
+      setAnswerDrafts({});
+      setPendingChoices({});
+      setOtherTexts({});
+      await fetchBoard();
+      if (target.projectId) {
+        setSelectedProjectId(target.projectId);
+        void loadProjectConfig(target.projectId);
+      }
+      showToast(`已删除需求「${target.title}」`);
+    } catch {
+      setError("网络错误，删除失败。");
+    }
+  }
 
   async function fetchBoard(): Promise<Project[]> {
     const response = await fetch("/api/board");
@@ -467,7 +569,7 @@ export function App() {
       setReviewNote("");
       await openRequirement(id, projId);
       await fetchBoard();
-      showToast(result === "pass" ? "检查通过，还没开始改代码" : "已打回");
+      showToast(result === "pass" ? "检查通过，已自动继续执行" : "已打回");
     } catch {
       setError("网络错误，检查没有提交。");
     } finally {
@@ -603,20 +705,61 @@ export function App() {
     }
   }
 
-  async function submitAnswer(questionId: number) {
-    const answer = (answerDrafts[questionId] ?? "").trim();
-    if (!answer) return;
-    const response = await fetch(`/api/questions/${questionId}/answer`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ answer }),
-    });
-    if (!response.ok) {
-      setError(await readError(response));
+  /** 每题当前的答案：已选的选项文案，或“其他”里自己填的内容。 */
+  function answerFor(item: QuestionItem): string {
+    const choice = pendingChoices[item.id];
+    if (choice === "__other__") return (otherTexts[item.id] ?? "").trim();
+    if (choice) return choice;
+    return (item.answer ?? "").trim();
+  }
+
+  /** 选项列表：旧问题没有 options 时用 recommendation 兜底，最后固定加「其他」。 */
+  function optionsFor(item: QuestionItem): QuestionOption[] {
+    if (item.options && item.options.length > 0) return item.options;
+    const rec = (item.recommendation ?? "").trim();
+    if (!rec) return [];
+    return [{ text: rec, sub: "AI 建议", recommended: true }];
+  }
+
+  async function submitAllAnswers() {
+    if (!detail) return;
+    const answers: { id: number; answer: string }[] = [];
+    const missing: number[] = [];
+    for (const item of questions) {
+      const value = answerFor(item);
+      if (!value) {
+        missing.push(item.id);
+        continue;
+      }
+      if (value !== (item.answer ?? "").trim()) answers.push({ id: item.id, answer: value });
+    }
+    if (missing.length > 0) {
+      setError(`还有 ${missing.length} 个问题没有回答。`);
       return;
     }
-    if (detail) await loadQuestions(detail.id);
-    showToast("已记录回答");
+    if (answers.length === 0) {
+      showToast("没有新的回答需要提交");
+      return;
+    }
+    setError("");
+    try {
+      const response = await fetch("/api/questions/answers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ answers }),
+      });
+      if (!response.ok) {
+        setError(await readError(response));
+        return;
+      }
+      setPendingChoices({});
+      setOtherTexts({});
+      await openRequirement(detail.id, detail.projectId);
+      await fetchBoard();
+      showToast("已提交全部回答");
+    } catch {
+      setError("网络错误，提交回答失败。");
+    }
   }
 
   async function changeDecisionMode(requirementId: number, mode: string) {
@@ -1104,7 +1247,7 @@ export function App() {
       setCollapsedIds((prev) => ({ ...prev, [reqProjectId]: false }));
       setReqModalOpen(false);
       await openRequirement(created.id, Number(reqProjectId));
-      showToast(`已创建需求「${created.title}」`);
+      showToast(`已创建需求「${created.title}」，自动开始执行`);
     } catch {
       setReqModalError("网络错误，创建需求失败。");
     } finally {
@@ -1246,6 +1389,7 @@ export function App() {
 
   const currentStepIndex = detail ? detail.steps.indexOf(detail.status) : -1;
   const pendingCount = questions.filter((item) => item.status !== "answered").length;
+  const autoRunning = detail?.autoState === "running";
 
   // 接入弹窗的实时校验与流程图预览
   const baselineInvalid = isInvalidBranchName(setupBaseline);
@@ -1634,6 +1778,13 @@ export function App() {
                   <span className={`rdw-badge rdw-badge-${getStatusTone(detail.status)}`}>
                     {detail.status}
                   </span>
+                  <button
+                    type="button"
+                    className="rdw-btn-secondary"
+                    onClick={() => void handleDeleteRequirement()}
+                  >
+                    删除需求
+                  </button>
                 </div>
               </div>
 
@@ -1656,6 +1807,41 @@ export function App() {
                   );
                 })}
               </nav>
+
+              {detail.autoState ? (
+                <div
+                  className={`rdw-auto-banner${
+                    detail.autoState === "error"
+                      ? " rdw-auto-banner-error"
+                      : detail.autoState === "waiting"
+                        ? " rdw-auto-banner-waiting"
+                        : ""
+                  }`}
+                >
+                  {detail.autoState === "running" ? (
+                    <>
+                      <span className="rdw-spinner" aria-hidden="true" />
+                      <span>自动执行中：{autoStepLabel(detail.autoStep)}…</span>
+                    </>
+                  ) : detail.autoState === "error" ? (
+                    <>
+                      <span>❌ 自动执行失败（{autoStepLabel(detail.autoStep)}）：{detail.autoMessage}</span>
+                      <button
+                        type="button"
+                        className="rdw-btn-secondary"
+                        onClick={() => void runAuto(detail.id, detail.projectId)}
+                      >
+                        继续自动执行
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span aria-hidden="true">⏸</span>
+                      <span>{detail.autoMessage}</span>
+                    </>
+                  )}
+                </div>
+              ) : null}
 
               <div className="rdw-tabs" role="tablist" aria-label="需求文档视图">
                 <button
@@ -1727,7 +1913,7 @@ export function App() {
                 <button
                   type="button"
                   className="rdw-btn-primary"
-                  disabled={reconRunning || detail.reconState === "running"}
+                  disabled={reconRunning || detail.reconState === "running" || autoRunning}
                   onClick={() => void runRecon(detail.id, detail.projectId)}
                 >
                   {reconRunning || detail.reconState === "running"
@@ -1739,7 +1925,7 @@ export function App() {
                 <button
                   type="button"
                   className="rdw-btn-secondary"
-                  disabled={clarifyRunning || detail.clarifyState === "running" || !detail.reconDraft}
+                  disabled={clarifyRunning || detail.clarifyState === "running" || !detail.reconDraft || autoRunning}
                   onClick={() => void runClarify(detail.id, detail.projectId)}
                 >
                   {clarifyRunning || detail.clarifyState === "running"
@@ -1751,7 +1937,7 @@ export function App() {
                 <button
                   type="button"
                   className="rdw-btn-secondary"
-                  disabled={specRunning || pendingCount > 0}
+                  disabled={specRunning || pendingCount > 0 || autoRunning}
                   title={pendingCount > 0 ? "还有未回答的问题" : undefined}
                   onClick={() => void runSpec(detail.id, detail.projectId)}
                 >
@@ -1760,7 +1946,7 @@ export function App() {
                 <button
                   type="button"
                   className="rdw-btn-secondary"
-                  disabled={planRunning || specRunning || !spec}
+                  disabled={planRunning || specRunning || !spec || autoRunning}
                   title={spec ? undefined : "先生成规格"}
                   onClick={() => void runPlan(detail.id, detail.projectId)}
                 >
@@ -1769,7 +1955,7 @@ export function App() {
                 <button
                   type="button"
                   className="rdw-btn-secondary"
-                  disabled={developRunning || detail.status !== "开发" || !plan}
+                  disabled={developRunning || detail.status !== "开发" || !plan || autoRunning}
                   title={detail.status === "开发" ? "在 .worktrees 里改，不改当前目录" : "先通过检查"}
                   onClick={() => void runDevelop(detail.id, detail.projectId)}
                 >
@@ -1778,7 +1964,7 @@ export function App() {
                 <button
                   type="button"
                   className="rdw-btn-secondary"
-                  disabled={verifyRunning || detail.status !== "本地验证"}
+                  disabled={verifyRunning || detail.status !== "本地验证" || autoRunning}
                   title={detail.status === "本地验证" ? "在工作目录里跑 workflow.md 里的命令" : "先完成开发"}
                   onClick={() => void runVerify(detail.id, detail.projectId)}
                 >
@@ -2046,53 +2232,111 @@ export function App() {
                 <section className="rdw-doc" aria-label="待回答问题">
                   <div className="rdw-doc-section-head">
                     <span>需要你回答（{pendingCount} 条待答 / 共 {questions.length} 条）</span>
-                    <span className="rdw-hint">每条都带了建议答案，可以直接采纳</span>
+                    <span className="rdw-hint">点选项（带推荐）或点「其他」自己填写；全部答完后一次提交</span>
                   </div>
                   {questions.length === 0 ? (
                     <div className="rdw-hint">还没有问题。先摸底，再点「开始澄清」。</div>
                   ) : (
-                    <div className="rdw-qlist">
-                      {questions.map((item) => (
-                        <article key={item.id} className={`rdw-qcard${item.status === "answered" ? " rdw-qcard-done" : ""}`}>
-                          <div className="rdw-qhead">
-                            <span className="rdw-qseq">Q{item.seq}</span>
-                            <span className="rdw-qtitle">{item.title}</span>
-                            {item.status === "answered" ? <span className="rdw-qdone">已答</span> : null}
-                          </div>
-                          <div className="rdw-qbody">{item.question}</div>
-                          {item.why ? (
-                            <div className="rdw-qmeta">
-                              <span className="rdw-qmeta-label">为什么问</span>
-                              {item.why}
-                            </div>
-                          ) : null}
-                          {item.recommendation ? (
-                            <div className="rdw-qmeta">
-                              <span className="rdw-qmeta-label">建议</span>
-                              {item.recommendation}
-                            </div>
-                          ) : null}
-                          <textarea
-                            className="rdw-textarea rdw-qanswer"
-                            rows={3}
-                            value={answerDrafts[item.id] ?? ""}
-                            onChange={(event) =>
-                              setAnswerDrafts((prev) => ({ ...prev, [item.id]: event.target.value }))
-                            }
-                            placeholder="填写回答，或直接采纳上面的建议"
-                          />
-                          <div className="rdw-qactions">
-                            <button
-                              type="button"
-                              className="rdw-btn-primary"
-                              onClick={() => void submitAnswer(item.id)}
-                            >
-                              {item.status === "answered" ? "更新回答" : "提交回答"}
-                            </button>
-                          </div>
-                        </article>
-                      ))}
-                    </div>
+                    <>
+                      <div className="rdw-qlist">
+                        {questions.map((item) => {
+                          const options = optionsFor(item);
+                          const chosen = pendingChoices[item.id];
+                          const saved = (item.answer ?? "").trim();
+                          // 没有显式选择时，用已保存的答案回填（不预填 recommendation）
+                          const activeChoice =
+                            chosen ?? (saved && !options.some((option) => option.text === saved) ? "__other__" : saved);
+                          const isOther = activeChoice === "__other__";
+                          return (
+                            <article key={item.id} className={`rdw-qcard${item.status === "answered" ? " rdw-qcard-done" : ""}`}>
+                              <div className="rdw-qhead">
+                                <span className="rdw-qseq">Q{item.seq}</span>
+                                <span className="rdw-qtitle">{item.title}</span>
+                                {item.status === "answered" ? <span className="rdw-qdone">已答</span> : null}
+                              </div>
+                              <div className="rdw-qbody">{item.question}</div>
+                              {item.why ? (
+                                <div className="rdw-qmeta">
+                                  <span className="rdw-qmeta-label">为什么问</span>
+                                  {item.why}
+                                </div>
+                              ) : null}
+
+                              <div className="rdw-options">
+                                {options.map((option) => {
+                                  const selected = activeChoice === option.text;
+                                  return (
+                                    <button
+                                      key={option.text}
+                                      type="button"
+                                      className={`rdw-option${selected ? " rdw-option-selected" : ""}`}
+                                      aria-pressed={selected}
+                                      onClick={() => {
+                                        setPendingChoices((prev) => ({ ...prev, [item.id]: option.text }));
+                                        setOtherTexts((prev) => ({ ...prev, [item.id]: "" }));
+                                      }}
+                                    >
+                                      <span className="rdw-option-radio" aria-hidden="true">
+                                        {selected ? <span className="rdw-option-dot" /> : null}
+                                      </span>
+                                      <span className="rdw-option-text">
+                                        <span className="rdw-option-main">
+                                          {option.text}
+                                          {option.recommended ? <span className="rdw-option-tag">推荐</span> : null}
+                                        </span>
+                                        {option.sub ? <span className="rdw-option-sub">{option.sub}</span> : null}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                                <button
+                                  type="button"
+                                  className={`rdw-option${isOther ? " rdw-option-selected" : ""}`}
+                                  aria-pressed={isOther}
+                                  onClick={() => setPendingChoices((prev) => ({ ...prev, [item.id]: "__other__" }))}
+                                >
+                                  <span className="rdw-option-radio" aria-hidden="true">
+                                    {isOther ? <span className="rdw-option-dot" /> : null}
+                                  </span>
+                                  <span className="rdw-option-text">
+                                    <span className="rdw-option-main">其他（自己填写）</span>
+                                    <span className="rdw-option-sub">上面都不合适时点这里，自己写</span>
+                                  </span>
+                                </button>
+                              </div>
+
+                              {isOther ? (
+                                <textarea
+                                  className="rdw-textarea rdw-qanswer"
+                                  rows={3}
+                                  value={otherTexts[item.id] ?? (chosen === "__other__" ? "" : saved)}
+                                  onChange={(event) =>
+                                    setOtherTexts((prev) => ({ ...prev, [item.id]: event.target.value }))
+                                  }
+                                  placeholder="填写你自己的回答…"
+                                />
+                              ) : null}
+                            </article>
+                          );
+                        })}
+                      </div>
+
+                      <div className="rdw-qbulk">
+                        <button
+                          type="button"
+                          className="rdw-btn-primary"
+                          disabled={autoRunning}
+                          onClick={() => void submitAllAnswers()}
+                        >
+                          提交全部回答
+                        </button>
+                        <span className="rdw-qbulk-hint">
+                          {pendingCount > 0
+                            ? `还有 ${pendingCount} 个问题未回答；提交后系统会自动继续。`
+                            : "已提交的回答可以修改后重新提交。"}
+                        </span>
+                      </div>
+                    </>
                   )}
                 </section>
               ) : activeTab === "decisions" ? (

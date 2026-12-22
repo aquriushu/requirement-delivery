@@ -29,6 +29,9 @@ type RequirementRow = {
   goal: string | null;
   kind: string | null;
   ticket: string | null;
+  auto_state: string | null;
+  auto_step: string | null;
+  auto_message: string | null;
   recon_state: string | null;
   recon_draft: string | null;
   recon_error: string | null;
@@ -121,6 +124,7 @@ export function requirementDetail(id: number) {
       `SELECT r.id, r.project_id, r.title, r.status, r.prd, r.goal, r.kind, r.ticket,
               r.recon_state, r.recon_draft, r.recon_error,
               r.clarify_state, r.clarify_error, r.decision_mode, r.develop_error, r.verify_error, r.delivery_error,
+              r.auto_state, r.auto_step, r.auto_message,
               p.name AS project_name
        FROM requirements r JOIN projects p ON p.id = r.project_id
        WHERE r.id = ?`,
@@ -138,6 +142,9 @@ export function requirementDetail(id: number) {
     goal: row.goal ?? "",
     kind: row.kind ?? "feature",
     ticket: row.ticket ?? "",
+    autoState: row.auto_state ?? "",
+    autoStep: row.auto_step ?? "",
+    autoMessage: row.auto_message ?? "",
     reconState: row.recon_state ?? "",
     reconDraft: row.recon_draft ?? "",
     reconError: row.recon_error ?? "",
