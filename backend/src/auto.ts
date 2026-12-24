@@ -41,6 +41,7 @@ type RequirementRow = {
   project_id: number;
   project_path: string;
   recon_draft: string | null;
+  recon_state: string | null;
   clarify_state: string | null;
   auto_state: string | null;
   auto_step: string | null;
@@ -50,7 +51,7 @@ type RequirementRow = {
 function getRow(id: number): RequirementRow {
   const row = db
     .prepare(
-      `SELECT r.id, r.status, r.kind, r.project_id, r.recon_draft, r.clarify_state,
+      `SELECT r.id, r.status, r.kind, r.project_id, r.recon_draft, r.recon_state, r.clarify_state,
               r.auto_state, r.auto_step, r.auto_message, p.path AS project_path
        FROM requirements r JOIN projects p ON p.id = r.project_id
        WHERE r.id = ?`,
@@ -148,6 +149,16 @@ async function runOneStep(row: RequirementRow): Promise<StepResult> {
     if (!clarified) {
       setAuto(row.id, "running", "clarify", "自动执行中：澄清");
       await timedStep(row.id, "澄清", () => startClarify(row.id));
+      // 澄清不改 status，跑完立刻看有没有待答问题
+      const produced = pendingQuestions(row.id);
+      if (produced > 0) {
+        return {
+          next: false,
+          state: "waiting",
+          step: "clarify",
+          message: `还有 ${produced} 个澄清问题需要你回答`,
+        };
+      }
       return { next: true };
     }
     if (!hasDocument(row.id, "spec")) {
@@ -253,19 +264,49 @@ async function runOneStep(row: RequirementRow): Promise<StepResult> {
 
 const MAX_STEPS = 30;
 
+/** 一步是否真的有进展：状态、澄清态、草稿或文档任何变化都算。 */
+function progressKey(requirementId: number): string {
+  const row = getRow(requirementId);
+  const docs = db
+    .prepare("SELECT kind, COUNT(*) AS total FROM documents WHERE requirement_id = ? GROUP BY kind ORDER BY kind")
+    .all(requirementId) as { kind: string; total: number }[];
+  const counts = db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM questions WHERE requirement_id = ?) AS questions,
+         (SELECT COUNT(*) FROM decisions WHERE requirement_id = ?) AS decisions,
+         (SELECT COUNT(*) FROM step_runs WHERE requirement_id = ?) AS runs`,
+    )
+    .get(requirementId, requirementId, requirementId) as {
+    questions: number;
+    decisions: number;
+    runs: number;
+  };
+  return [
+    row.status,
+    row.clarify_state ?? "",
+    row.recon_state ?? "",
+    (row.recon_draft ?? "").length,
+    docs.map((item) => `${item.kind}:${item.total}`).join(","),
+    counts.questions,
+    counts.decisions,
+    counts.runs,
+  ].join("|");
+}
+
 async function runLoop(requirementId: number) {
   try {
     for (let i = 0; i < MAX_STEPS; i += 1) {
+      const before = progressKey(requirementId);
       const row = getRow(requirementId);
       const result = await runOneStep(row);
       if (!result.next) {
         setAuto(requirementId, result.state ?? "waiting", result.step ?? "", result.message ?? "");
         return;
       }
-      const after = getRow(requirementId);
-      // 兜底：这一步既没改状态也没产生新产物，就停下等人，避免空转到 MAX_STEPS
-      if (after.status === row.status) {
-        setAuto(requirementId, "waiting", after.auto_step ?? "", "已停在当前步骤，请继续");
+      // 兜底：状态、澄清态、草稿、文档、问答都没有变化，才算没进展
+      if (progressKey(requirementId) === before) {
+        setAuto(requirementId, "waiting", getRow(requirementId).auto_step ?? "", "已停在当前步骤，请继续");
         return;
       }
     }
