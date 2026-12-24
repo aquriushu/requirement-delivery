@@ -22,6 +22,8 @@ import {
   startAuto,
 } from "./auto.ts";
 import { projectConfig, saveProjectConfig } from "./project-config.ts";
+import { suggestCheckCommands } from "./check-suggestions.ts";
+import { assertProject, listStepRuns, projectStepStats } from "./step-runs.ts";
 import { executorStatus, setSelectedExecutor } from "./executor.ts";
 import { startRecon } from "./recon.ts";
 import {
@@ -99,6 +101,18 @@ app.delete("/api/projects/:id", async (request) => {
 
 app.get("/api/projects/:id/config", async (request) => {
   return projectConfig(Number((request.params as { id: string }).id));
+});
+
+app.get("/api/projects/:id/check-suggestions", async (request) => {
+  return suggestCheckCommands(Number((request.params as { id: string }).id));
+});
+
+app.get("/api/projects/:id/step-stats", async (request) => {
+  const id = Number((request.params as { id: string }).id);
+  const query = request.query as { limit?: string };
+  const limit = Math.max(1, Math.min(50, Number(query.limit) || 5));
+  assertProject(id);
+  return projectStepStats(id, limit);
 });
 
 app.put("/api/projects/:id/config", async (request) => {

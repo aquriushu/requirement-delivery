@@ -296,7 +296,7 @@ export async function startDevelop(requirementId: number) {
   }
 
   db.prepare("UPDATE requirements SET status = ?, develop_error = NULL WHERE id = ?").run(
-    "本地验证",
+    "编译",
     requirementId,
   );
   return { ...place, summary: result.text };

@@ -1,6 +1,7 @@
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { db } from "./db.ts";
+import { listStepRuns } from "./step-runs.ts";
 import { ApiError, parentPath, roots, storePath } from "./runtime.ts";
 
 export const STEPS = [
@@ -11,7 +12,10 @@ export const STEPS = [
   "方案",
   "检查",
   "开发",
-  "本地验证",
+  "编译",
+  "单元测试",
+  "集成测试",
+  "本地启动验证",
   "推送",
   "等待合入",
   "部署",
@@ -145,6 +149,7 @@ export function requirementDetail(id: number) {
     autoState: row.auto_state ?? "",
     autoStep: row.auto_step ?? "",
     autoMessage: row.auto_message ?? "",
+    stepRuns: listStepRuns(row.id),
     reconState: row.recon_state ?? "",
     reconDraft: row.recon_draft ?? "",
     reconError: row.recon_error ?? "",

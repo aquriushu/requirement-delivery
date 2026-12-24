@@ -1,5 +1,3 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { db } from "./db.ts";
 import { startClarify, questions } from "./clarify.ts";
 import { startDevelop } from "./develop.ts";
@@ -7,7 +5,8 @@ import { pushFeature } from "./delivery.ts";
 import { generatePlan } from "./plan.ts";
 import { startRecon } from "./recon.ts";
 import { generateSpec } from "./spec.ts";
-import { startVerify } from "./verify.ts";
+import { interruptAllRunning, interruptRuns, timedStep } from "./step-runs.ts";
+import { startVerify, VERIFY_STEPS, type VerifyStep } from "./verify.ts";
 import { ApiError, storePath } from "./runtime.ts";
 
 export type AutoState = "running" | "waiting" | "error" | "done" | null;
@@ -19,8 +18,20 @@ export const AUTO_STEP_LABELS: Record<string, string> = {
   spec: "生成规格",
   plan: "生成方案",
   develop: "开发",
+  compile: "编译",
+  unit: "单元测试",
+  integration: "集成测试",
+  localstart: "本地启动验证",
   verify: "本地验证",
   push: "推送 feature",
+};
+
+/** 验证状态 → 自动步骤 key。 */
+const VERIFY_STEP_KEY: Record<VerifyStep, string> = {
+  编译: "compile",
+  单元测试: "unit",
+  集成测试: "integration",
+  本地启动验证: "localstart",
 };
 
 type RequirementRow = {
@@ -30,6 +41,7 @@ type RequirementRow = {
   project_id: number;
   project_path: string;
   recon_draft: string | null;
+  clarify_state: string | null;
   auto_state: string | null;
   auto_step: string | null;
   auto_message: string | null;
@@ -38,8 +50,8 @@ type RequirementRow = {
 function getRow(id: number): RequirementRow {
   const row = db
     .prepare(
-      `SELECT r.id, r.status, r.kind, r.project_id, r.recon_draft, r.auto_state, r.auto_step, r.auto_message,
-              p.path AS project_path
+      `SELECT r.id, r.status, r.kind, r.project_id, r.recon_draft, r.clarify_state,
+              r.auto_state, r.auto_step, r.auto_message, p.path AS project_path
        FROM requirements r JOIN projects p ON p.id = r.project_id
        WHERE r.id = ?`,
     )
@@ -72,13 +84,16 @@ export function autoRunningCount(): number {
   return running.size;
 }
 
-/** 服务重启后把残留的 running 标成 error。 */
+/** 服务重启后清理残留的 running 状态。 */
 export function recoverStaleAutoRuns() {
+  const message = "服务重启导致自动执行中断，请点击继续自动执行";
   db.prepare(
-    `UPDATE requirements
-     SET auto_state = 'error', auto_message = ?
-     WHERE auto_state = 'running'`,
-  ).run("服务重启导致自动执行中断，请点击继续自动执行");
+    `UPDATE requirements SET auto_state = 'error', auto_message = ? WHERE auto_state = 'running'`,
+  ).run(message);
+  // 澄清/摸底的状态标记回到空，允许重跑
+  db.prepare("UPDATE requirements SET clarify_state = NULL WHERE clarify_state = 'running'").run();
+  db.prepare("UPDATE requirements SET recon_state = NULL WHERE recon_state = 'running'").run();
+  interruptAllRunning("服务重启导致步骤中断");
 }
 
 function pendingQuestions(requirementId: number): number {
@@ -95,10 +110,6 @@ function hasDocument(requirementId: number, kind: string): boolean {
   return Boolean(row);
 }
 
-function worktreeOf(row: RequirementRow): string {
-  return join(storePath(row.project_path), ".worktrees", String(row.id));
-}
-
 type StepResult = { next: boolean; state?: AutoState; step?: string; message?: string };
 
 /** 按当前状态决定下一步做什么；返回 next=false 表示停下来等人。 */
@@ -113,13 +124,12 @@ async function runOneStep(row: RequirementRow): Promise<StepResult> {
   if (status === "立项" || status === "摸底") {
     if (!row.recon_draft?.trim()) {
       setAuto(row.id, "running", "recon", "自动执行中：摸底");
-      await startRecon(row.id);
+      await timedStep(row.id, "摸底", () => startRecon(row.id));
       return { next: true };
     }
     return { next: true };
   }
 
-  // 澄清：跑一次澄清；有未答问题就停下等
   if (status === "澄清") {
     const pending = pendingQuestions(row.id);
     if (pending > 0) {
@@ -130,25 +140,22 @@ async function runOneStep(row: RequirementRow): Promise<StepResult> {
         message: `还有 ${pending} 个澄清问题需要你回答`,
       };
     }
-    // 澄清从没跑过（没有问题也没有决策）时先跑一次
-    const asked = db
-      .prepare("SELECT 1 FROM questions WHERE requirement_id = ? LIMIT 1")
-      .get(row.id);
-    const decided = db.prepare("SELECT 1 FROM decisions WHERE requirement_id = ? LIMIT 1").get(row.id);
-    if (!asked && !decided) {
+    // 只看 clarify_state：waiting/done 视为已澄清；空或 failed 时重跑
+    const clarifyState = (row.clarify_state ?? "").trim();
+    const clarified = clarifyState === "waiting" || clarifyState === "done";
+    if (!clarified) {
       setAuto(row.id, "running", "clarify", "自动执行中：澄清");
-      await startClarify(row.id);
+      await timedStep(row.id, "澄清", () => startClarify(row.id));
       return { next: true };
     }
-    // 问题都答完了，继续生成规格与方案
     if (!hasDocument(row.id, "spec")) {
       setAuto(row.id, "running", "spec", "自动执行中：生成规格");
-      await generateSpec(row.id);
+      await timedStep(row.id, "规格", () => generateSpec(row.id));
       return { next: true };
     }
     if (!hasDocument(row.id, "plan")) {
       setAuto(row.id, "running", "plan", "自动执行中：生成方案");
-      await generatePlan(row.id);
+      await timedStep(row.id, "方案", () => generatePlan(row.id));
       return { next: true };
     }
     return { next: true };
@@ -157,12 +164,12 @@ async function runOneStep(row: RequirementRow): Promise<StepResult> {
   if (status === "规格") {
     if (!hasDocument(row.id, "spec")) {
       setAuto(row.id, "running", "spec", "自动执行中：生成规格");
-      await generateSpec(row.id);
+      await timedStep(row.id, "规格", () => generateSpec(row.id));
       return { next: true };
     }
     if (!hasDocument(row.id, "plan")) {
       setAuto(row.id, "running", "plan", "自动执行中：生成方案");
-      await generatePlan(row.id);
+      await timedStep(row.id, "方案", () => generatePlan(row.id));
       return { next: true };
     }
     return { next: true };
@@ -171,7 +178,7 @@ async function runOneStep(row: RequirementRow): Promise<StepResult> {
   if (status === "方案" || status === "检查") {
     if (!hasDocument(row.id, "plan")) {
       setAuto(row.id, "running", "plan", "自动执行中：生成方案");
-      await generatePlan(row.id);
+      await timedStep(row.id, "方案", () => generatePlan(row.id));
       return { next: true };
     }
     return {
@@ -183,27 +190,24 @@ async function runOneStep(row: RequirementRow): Promise<StepResult> {
   }
 
   if (status === "开发") {
-    const worktree = worktreeOf(row);
-    if (!existsSync(worktree)) {
-      setAuto(row.id, "running", "develop", "自动执行中：开发");
-      await startDevelop(row.id);
-      return { next: true };
-    }
-    // 已有工作目录说明开发跑过，进入本地验证
-    setAuto(row.id, "running", "verify", "自动执行中：本地验证");
-    await startVerify(row.id);
+    // 无条件调 startDevelop：prepareWorktree 会复用已有 worktree 和未提交改动
+    setAuto(row.id, "running", "develop", "自动执行中：开发");
+    await timedStep(row.id, "开发", () => startDevelop(row.id));
     return { next: true };
   }
 
-  if (status === "本地验证") {
-    setAuto(row.id, "running", "verify", "自动执行中：本地验证");
+  // 编译 / 单元测试 / 集成测试 / 本地启动验证（旧状态「本地验证」按编译处理）
+  const verifyStep = status === "本地验证" ? "编译" : VERIFY_STEPS.find((item) => item === status);
+  if (verifyStep) {
+    const key = VERIFY_STEP_KEY[verifyStep];
+    setAuto(row.id, "running", key, `自动执行中：${verifyStep}`);
     await startVerify(row.id);
     return { next: true };
   }
 
   if (status === "推送") {
     setAuto(row.id, "running", "push", "自动执行中：推送 feature");
-    await pushFeature(row.id);
+    await timedStep(row.id, "推送", () => pushFeature(row.id));
     return { next: true };
   }
 
@@ -232,7 +236,7 @@ async function runOneStep(row: RequirementRow): Promise<StepResult> {
   return { next: false, state: "waiting", step: "", message: "已停在当前步骤" };
 }
 
-const MAX_STEPS = 12;
+const MAX_STEPS = 30;
 
 async function runLoop(requirementId: number) {
   try {
@@ -243,7 +247,6 @@ async function runLoop(requirementId: number) {
         setAuto(requirementId, result.state ?? "waiting", result.step ?? "", result.message ?? "");
         return;
       }
-      // 下一步前再看一眼状态，避免重复执行同一步
       const after = getRow(requirementId);
       if (after.status === row.status && !after.auto_step) break;
     }
@@ -256,6 +259,9 @@ async function runLoop(requirementId: number) {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const row = getRow(requirementId);
+    // 把该步骤残留的 running 记录标成 interrupted，避免一直显示进行中
+    const stepLabel = AUTO_STEP_LABELS[row.auto_step ?? ""] ?? "";
+    if (stepLabel) interruptRuns(requirementId, stepLabel, message);
     setAuto(requirementId, "error", row.auto_step ?? "", message);
   } finally {
     running.delete(requirementId);
@@ -299,7 +305,7 @@ export function continueAfterAnswers(requirementId: number) {
   void startAuto(requirementId);
 }
 
-/** 退回开发后重新跑 开发→验证→推送。 */
+/** 退回开发后重新跑 开发→编译→…→推送。 */
 export function continueAfterReopen(requirementId: number) {
   void startAuto(requirementId);
 }

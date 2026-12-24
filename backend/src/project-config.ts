@@ -22,6 +22,10 @@ export type WorkflowConfig = {
   verifyTimeoutMinutes: string;
   /** 开发/修复 AI 单次执行超时分钟数。 */
   agentTimeoutMinutes: string;
+  compileCommand: string;
+  unitTestCommand: string;
+  integrationTestCommand: string;
+  /** 旧版通用检查命令，分步命令都为空时在「编译」步骤兜底执行。 */
   verifyCommands: string;
   allowLocalStart: string;
   startCommand: string;
@@ -68,7 +72,10 @@ export const CONFIG_FIELDS: ConfigField[] = [
   { key: "commitAllowedTypes", label: "允许的提交类型", kind: "text", hint: "逗号分隔，校验时限定 type" },
   { key: "verifyTimeoutMinutes", label: "验证命令超时（分钟）", kind: "text", hint: "每条推送前必跑命令最多跑多久，默认 60" },
   { key: "agentTimeoutMinutes", label: "开发 AI 超时（分钟）", kind: "text", hint: "开发和修复 AI 单次最多跑多久，默认 60" },
-  { key: "verifyCommands", label: "推送前必跑命令", kind: "text", hint: "一行一条，本地验证按顺序跑" },
+  { key: "compileCommand", label: "编译命令", kind: "text", hint: "编译步骤执行，留空跳过" },
+  { key: "unitTestCommand", label: "单元测试命令", kind: "text", hint: "单元测试步骤执行，留空跳过" },
+  { key: "integrationTestCommand", label: "集成测试命令", kind: "text", hint: "集成测试步骤执行，留空跳过" },
+  { key: "verifyCommands", label: "推送前必跑命令（旧版兜底）", kind: "text", hint: "分步命令都为空时，在编译步骤执行" },
   { key: "allowLocalStart", label: "能否本地启动", kind: "text", hint: "填「能」或「不能」" },
   { key: "startCommand", label: "启动命令", kind: "text", hint: "端口用 {port} 占位" },
   { key: "deployPipeline", label: "部署 pipeline", kind: "text", hint: "自动部署用的 pipeline 名" },
@@ -101,6 +108,9 @@ export const DEFAULT_CONFIG: WorkflowConfig = {
   commitAllowedTypes: COMMIT_DEFAULTS.commitAllowedTypes,
   verifyTimeoutMinutes: COMMIT_DEFAULTS.verifyTimeoutMinutes,
   agentTimeoutMinutes: COMMIT_DEFAULTS.agentTimeoutMinutes,
+  compileCommand: "",
+  unitTestCommand: "",
+  integrationTestCommand: "",
   verifyCommands: "",
   allowLocalStart: "",
   startCommand: "",
@@ -122,6 +132,9 @@ const EMPTY: WorkflowConfig = {
   commitAllowedTypes: "",
   verifyTimeoutMinutes: "",
   agentTimeoutMinutes: "",
+  compileCommand: "",
+  unitTestCommand: "",
+  integrationTestCommand: "",
   verifyCommands: "",
   allowLocalStart: "",
   startCommand: "",
@@ -144,6 +157,9 @@ const ALIASES: Record<keyof WorkflowConfig, string[]> = {
   commitAllowedTypes: ["允许的提交类型", "提交类型白名单"],
   verifyTimeoutMinutes: ["验证命令超时", "验证超时分钟", "验证超时"],
   agentTimeoutMinutes: ["开发 AI 超时", "开发超时分钟", "开发超时"],
+  compileCommand: ["编译命令", "编译"],
+  unitTestCommand: ["单元测试命令", "单元测试"],
+  integrationTestCommand: ["集成测试命令", "集成测试"],
   verifyCommands: ["推送前本地必须跑通的命令", "推送前必跑命令", "本地必须跑通的命令"],
   allowLocalStart: ["能否在本地启动并验证功能", "能否在本地启动", "能否本地启动"],
   startCommand: ["启动命令"],
