@@ -127,6 +127,8 @@ async function runOneStep(row: RequirementRow): Promise<StepResult> {
       await timedStep(row.id, "摸底", () => startRecon(row.id));
       return { next: true };
     }
+    // 已有 PRD 草稿：推进到澄清，避免原地空转
+    db.prepare("UPDATE requirements SET status = ? WHERE id = ?").run("澄清", row.id);
     return { next: true };
   }
 
@@ -158,7 +160,14 @@ async function runOneStep(row: RequirementRow): Promise<StepResult> {
       await timedStep(row.id, "方案", () => generatePlan(row.id));
       return { next: true };
     }
-    return { next: true };
+    // 规格和方案都已存在：推进到方案状态，交给检查环节，不在澄清上空转
+    db.prepare("UPDATE requirements SET status = ? WHERE id = ?").run("方案", row.id);
+    return {
+      next: false,
+      state: "waiting",
+      step: "review",
+      message: "规格/方案已生成，请到检查页通过或打回",
+    };
   }
 
   if (status === "规格") {
@@ -172,7 +181,13 @@ async function runOneStep(row: RequirementRow): Promise<StepResult> {
       await timedStep(row.id, "方案", () => generatePlan(row.id));
       return { next: true };
     }
-    return { next: true };
+    // 规格和方案都在，停在检查环节等人
+    return {
+      next: false,
+      state: "waiting",
+      step: "review",
+      message: "规格/方案已打回，请处理后重新检查",
+    };
   }
 
   if (status === "方案" || status === "检查") {
@@ -248,7 +263,11 @@ async function runLoop(requirementId: number) {
         return;
       }
       const after = getRow(requirementId);
-      if (after.status === row.status && !after.auto_step) break;
+      // 兜底：这一步既没改状态也没产生新产物，就停下等人，避免空转到 MAX_STEPS
+      if (after.status === row.status) {
+        setAuto(requirementId, "waiting", after.auto_step ?? "", "已停在当前步骤，请继续");
+        return;
+      }
     }
     const final = getRow(requirementId);
     if (final.status === "完成") {

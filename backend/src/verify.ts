@@ -318,10 +318,15 @@ export async function startVerify(requirementId: number) {
     .get(requirementId) as { status: string; project_id: number; project_path: string } | undefined;
   if (!row) throw new ApiError(404, "需求不存在");
 
-  const step: VerifyStep =
-    row.status === "本地验证" ? "编译" : (VERIFY_STEPS.find((item) => item === row.status) as VerifyStep | undefined) ?? "编译";
-  if (row.status !== "本地验证" && !VERIFY_STEPS.includes(step)) {
-    throw new ApiError(400, "先完成开发，才能做验证");
+  // 先按状态决定这一步做什么，不在验证状态就拦住，避免误跑编译
+  let step: VerifyStep;
+  if (row.status === "本地验证") {
+    // 兼容旧数据
+    step = "编译";
+  } else if (VERIFY_STEPS.includes(row.status as VerifyStep)) {
+    step = row.status as VerifyStep;
+  } else {
+    throw new ApiError(400, "当前不是验证步骤，不能执行验证");
   }
 
   const projectPath = storePath(row.project_path);
