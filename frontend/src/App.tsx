@@ -516,6 +516,7 @@ export function App() {
   const [developRunning, setDevelopRunning] = useState(false);
   const [verifyRunning, setVerifyRunning] = useState(false);
   const [deliveryRunning, setDeliveryRunning] = useState(false);
+  const [deleteRunning, setDeleteRunning] = useState(false);
   const [evidences, setEvidences] = useState<EvidenceItem[]>([]);
   const [evidenceTitle, setEvidenceTitle] = useState("");
   const [evidenceResult, setEvidenceResult] = useState<"pass" | "fail" | "manual">("pass");
@@ -624,19 +625,21 @@ export function App() {
   }
 
   async function handleDeleteRequirement() {
-    if (!detail) return;
+    if (!detail || deleteRunning) return;
     const confirmed = window.confirm(
       `确定删除需求「${detail.title}」吗？\n会删除需求记录、本地工作目录和过程文件，以及远程 feature/${detail.id} 分支（若存在），不可恢复。`,
     );
     if (!confirmed) return;
     const target = detail;
     setError("");
+    setDeleteRunning(true);
     try {
       const response = await fetch(`/api/requirements/${target.id}`, { method: "DELETE" });
       if (!response.ok) {
         setError(await readError(response));
         return;
       }
+      // 立即清空详情并刷新列表，不等手动刷新
       setDetail(null);
       setSelectedReqId(null);
       setQuestions([]);
@@ -656,6 +659,8 @@ export function App() {
       showToast(`已删除需求「${target.title}」`);
     } catch {
       setError("网络错误，删除失败。");
+    } finally {
+      setDeleteRunning(false);
     }
   }
 
@@ -2062,9 +2067,10 @@ export function App() {
                   <button
                     type="button"
                     className="rdw-btn-secondary"
+                    disabled={deleteRunning}
                     onClick={() => void handleDeleteRequirement()}
                   >
-                    删除需求
+                    {deleteRunning ? "正在删除..." : "删除需求"}
                   </button>
                 </div>
               </div>

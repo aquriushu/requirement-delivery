@@ -320,32 +320,74 @@ export function reopenToDevelop(requirementId: number, note: string) {
   return { status: "开发" };
 }
 
-/** 删除需求：连带 worktree、过程目录、远程 feature 分支和所有关联记录。 */
+/** 给 git 调用加超时，超时就放弃，避免网络慢时卡住整个请求。 */
+function gitWithTimeout(cwd: string, args: string[], timeoutMs: number) {
+  return new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+    const child = spawn("git", args, { cwd });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // 忽略
+      }
+      resolve({ code: 1, stdout, stderr: `${stderr}\n超时` });
+    }, timeoutMs);
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", () => {
+      clearTimeout(timer);
+      resolve({ code: 1, stdout, stderr });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code: code ?? 1, stdout, stderr });
+    });
+  });
+}
+
+/** 删除需求：先删库，再并行清理本地和远端，远端超时忽略。 */
 export async function deleteRequirement(requirementId: number) {
   const row = getRequirement(requirementId);
   if (row.auto_state === "running") {
     throw new ApiError(409, "需求正在自动执行，请稍后再删除");
   }
 
+  const branch = `feature/${requirementId}`;
   const worktree = join(row.projectPath, ".worktrees", String(requirementId));
-  if (existsSync(worktree)) {
-    const removed = await git(row.projectPath, ["worktree", "remove", "--force", worktree]);
-    if (removed.code !== 0) {
-      // 不是 git worktree 时直接删目录
-      rmSync(worktree, { recursive: true, force: true });
-      await git(row.projectPath, ["worktree", "prune"]);
-    }
-  }
   const localDir = join(row.projectPath, ".local", String(requirementId));
-  if (existsSync(localDir)) rmSync(localDir, { recursive: true, force: true });
 
-  const remote = await git(row.projectPath, ["remote"]);
-  if (remote.code === 0 && remote.stdout.trim()) {
-    // 尽力删除远程分支，失败忽略
-    await git(row.projectPath, ["push", "origin", "--delete", `feature/${requirementId}`]);
-  }
-
+  // 先删库，关联记录靠外键级联；页面立刻能看到需求消失
   db.prepare("DELETE FROM requirements WHERE id = ?").run(requirementId);
+
+  // 本地清理和远端删除并行，远端不阻塞响应
+  const localCleanup = (async () => {
+    if (existsSync(worktree)) {
+      const removed = await git(row.projectPath, ["worktree", "remove", "--force", worktree]);
+      if (removed.code !== 0) {
+        rmSync(worktree, { recursive: true, force: true });
+        await git(row.projectPath, ["worktree", "prune"]);
+      }
+    }
+    if (existsSync(localDir)) rmSync(localDir, { recursive: true, force: true });
+    // 必须在 worktree 移除之后删本地分支，否则分支被占用删不掉
+    await git(row.projectPath, ["branch", "-D", branch]);
+  })();
+
+  const remoteCleanup = (async () => {
+    const remote = await gitWithTimeout(row.projectPath, ["remote"], 3000);
+    if (remote.code === 0 && remote.stdout.trim()) {
+      // best effort，超时或失败都忽略
+      await gitWithTimeout(row.projectPath, ["push", "origin", "--delete", branch], 5000);
+    }
+  })();
+
+  await Promise.all([localCleanup, remoteCleanup]);
   return { ok: true };
 }
 
