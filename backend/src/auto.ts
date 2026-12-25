@@ -6,6 +6,7 @@ import { generatePlan } from "./plan.ts";
 import { startRecon } from "./recon.ts";
 import { generateSpec } from "./spec.ts";
 import { interruptAllRunning, interruptRuns, timedStep } from "./step-runs.ts";
+import { latestPass } from "./quality-review.ts";
 import { startVerify, VERIFY_STEPS, type VerifyStep } from "./verify.ts";
 import { ApiError, storePath } from "./runtime.ts";
 
@@ -111,6 +112,24 @@ function hasDocument(requirementId: number, kind: string): boolean {
   return Boolean(row);
 }
 
+/** 规格和方案都评审通过后，自动通过检查并进入开发。 */
+function autoApproveReview(requirementId: number, specRound: number, planRound: number) {
+  const note = `AI 评审通过（规格第 ${specRound} 轮 / 方案第 ${planRound} 轮），自动进入开发`;
+  db.exec("BEGIN");
+  try {
+    db.prepare("INSERT INTO reviews (requirement_id, result, note) VALUES (?, ?, ?)").run(
+      requirementId,
+      "pass",
+      note,
+    );
+    db.prepare("UPDATE requirements SET status = ? WHERE id = ?").run("开发", requirementId);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 type StepResult = { next: boolean; state?: AutoState; step?: string; message?: string };
 
 /** 按当前状态决定下一步做什么；返回 next=false 表示停下来等人。 */
@@ -121,9 +140,10 @@ async function runOneStep(row: RequirementRow): Promise<StepResult> {
     return { next: false, state: "done", step: "done", message: "需求已完成" };
   }
 
-  // 立项 / 摸底：没有 PRD 草稿就先摸底
+  // 立项 / 摸底：没有 PRD 草稿、或草稿已过期（提交补充后）就重新摸底
   if (status === "立项" || status === "摸底") {
-    if (!row.recon_draft?.trim()) {
+    const stale = (row.recon_state ?? "").trim() === "stale";
+    if (stale || !row.recon_draft?.trim()) {
       setAuto(row.id, "running", "recon", "自动执行中：摸底");
       await timedStep(row.id, "摸底", () => startRecon(row.id));
       return { next: true };
@@ -207,12 +227,17 @@ async function runOneStep(row: RequirementRow): Promise<StepResult> {
       await timedStep(row.id, "方案", () => generatePlan(row.id));
       return { next: true };
     }
-    return {
-      next: false,
-      state: "waiting",
-      step: "review",
-      message: "方案已生成，请到「检查」页通过或打回",
-    };
+    // 规格和方案都要有最新评审通过，才自动通过检查进入开发
+    const specPass = latestPass(row.id, "spec");
+    const planPass = latestPass(row.id, "plan");
+    if (!specPass || !planPass) {
+      // 有文档但没评审通过（历史数据或被打回），重新生成并通过评审
+      setAuto(row.id, "running", "spec", "自动执行中：生成规格");
+      await timedStep(row.id, "规格", () => generateSpec(row.id));
+      return { next: true };
+    }
+    autoApproveReview(row.id, specPass.round, planPass.round);
+    return { next: true };
   }
 
   if (status === "开发") {

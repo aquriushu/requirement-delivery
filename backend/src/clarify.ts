@@ -3,7 +3,9 @@ import { requirementDir, writeStepInput, writeStepOutput } from "./artifacts.ts"
 import { mapRulesFor } from "./codebase-map.ts";
 import { db } from "./db.ts";
 import { defaultExecutor, executorMissing } from "./executor.ts";
-import { requireBaselineForRequirement } from "./project-config.ts";
+import { requireBaselineForRequirement, effectiveConfig, minutesFrom } from "./project-config.ts";
+import { runWithReview } from "./quality-review.ts";
+import { supplementsText } from "./supplements.ts";
 import { ApiError, storePath } from "./runtime.ts";
 
 /** 决策强度：决定 agent 把边界情况归给自己还是交给人。 */
@@ -50,17 +52,25 @@ function getRequirement(id: number): RequirementRow {
   return row;
 }
 
-function clarifyPrompt(row: RequirementRow, mapRules: string) {
+function clarifyPrompt(row: RequirementRow, mapRules: string, supplements: string, answered: string) {
   const mode = (DECISION_MODES[row.decision_mode as DecisionMode] ?? DECISION_MODES.balanced);
   const parts = [
-    "你是一个资深的需求分析师，正在做需求澄清。",
+    "你是业务分析师，正在为不懂技术的业务方（BA）做需求澄清。",
     "",
     "## 需求标题",
     row.title,
   ];
-  if (row.prd?.trim()) parts.push("", "## 业务方给的原始 PRD", row.prd.trim());
-  if (row.goal?.trim()) parts.push("", "## 业务方给的一句话目标", row.goal.trim());
+  if (row.prd?.trim()) parts.push("", "## 原始 PRD", row.prd.trim());
+  if (row.goal?.trim()) parts.push("", "## 原始一句话目标", row.goal.trim());
   if (row.recon_draft?.trim()) parts.push("", "## 摸底草稿", row.recon_draft.trim());
+  if (supplements.trim()) parts.push("", "## 业务方补充（最新优先，冲突时以这里为准）", supplements.trim());
+  if (answered.trim()) {
+    parts.push(
+      "",
+      "## 已回答的澄清问答（已确定事实，不要再问，也不要与之冲突）",
+      answered.trim(),
+    );
+  }
   if (mapRules) parts.push("", mapRules);
 
   parts.push(
@@ -72,13 +82,20 @@ function clarifyPrompt(row: RequirementRow, mapRules: string) {
     "把这次需求里所有还没定的点找出来，按归属分类，然后用 JSON 输出。",
     "",
     "每个待定项必须归到下面四种之一：",
-    "- `upstream`：上游已有明确约定（PRD 原文、公司规范、既有接口契约）。必须给出 `source` 指出出处。",
-    "- `project_evidence`：项目代码或文档能唯一确定。必须给出 `source` 指出具体文件路径。",
-    "- `agent_authority`：属于技术选择，你有权决定。必须给出你选的 `decision` 和 `reason`。",
-    "- `needs_user_input`：属于业务语义，只有业务方知道。必须给出 `why`（为什么必须问）、`recommendation`（你建议的答案）和 `options`（2~4 个互斥候选）。",
+    "- `upstream`：上游已有明确约定（PRD 原文、公司规范、既有业务规则）。必须给出 `source` 指出出处。",
+    "- `project_evidence`：代码或项目文档能唯一确定。必须给出 `source`。",
+    "- `agent_authority`：研发技术选择，你有权决定。必须给出你选的 `decision` 和 `reason`。",
+    "- `needs_user_input`：业务语义，只有业务方知道。必须给出 `why`、`recommendation` 和 `options`。",
+    "",
+    "## 提问纪律（重要）",
+    "- 只问真正无法从 PRD/代码/业务规则确定、必须业务方拍板、且答案会改变范围/行为/验收的问题。",
+    "- 研发技术选择由你自己决定，不要问业务方。",
+    "- 问题要克制，不重复；不要问业务方补充或已回答历史里已经讲清楚的。",
+    "- 每个问题的 `why` 要写清为什么必须问、答错会导致什么业务后果。",
+    "- 问题、why、recommendation、options 全部用业务语言，讲清业务场景和用户可见结果，不要出现技术术语、类名、表名、文件路径。",
     "",
     "## 选项卡片要求",
-    "- 每个 needs_user_input 项必须给 `options`：2~4 个互斥候选，每项 `{\"text\":\"主文案\",\"sub\":\"副说明\",\"recommended\":true|false}`。",
+    "- 每个 needs_user_input 项必须给 `options`：2~4 个互斥的业务候选，每项 `{\"text\":\"主文案\",\"sub\":\"副说明\",\"recommended\":true|false}`。",
     "- 恰好一项 `recommended` 为 true，且该项 text 必须与 `recommendation` 一致。",
     "- 如果是完全开放的填空问题（没有可选候选），`options` 可以是空数组 `[]`。",
     "",
@@ -91,7 +108,7 @@ function clarifyPrompt(row: RequirementRow, mapRules: string) {
     "",
     "## 输出格式",
     "只输出一个 JSON 对象，不要任何解释、不要代码块标记：",
-    '{"items":[{"authority":"needs_user_input","title":"简短标题","question":"完整问题","why":"为什么必须问","recommendation":"建议答案","options":[{"text":"建议答案","sub":"为什么推荐","recommended":true},{"text":"另一种做法","sub":"代价说明","recommended":false}]},{"authority":"agent_authority","title":"简短标题","decision":"你定的结论","reason":"为什么这么定"},{"authority":"project_evidence","title":"简短标题","decision":"结论","source":"backend/src/xxx.ts","reason":"依据"}]}',
+    '{"items":[{"authority":"needs_user_input","title":"简短标题","question":"完整问题","why":"为什么必须问","recommendation":"建议答案","options":[{"text":"建议答案","sub":"为什么推荐","recommended":true},{"text":"另一种做法","sub":"代价说明","recommended":false}]},{"authority":"agent_authority","title":"简短标题","decision":"你定的结论","reason":"为什么这么定"},{"authority":"project_evidence","title":"简短标题","decision":"结论","source":"docs/xxx","reason":"依据"}]}',
   );
   return parts.join("\n");
 }
@@ -163,6 +180,16 @@ export function cleanOptions(raw: unknown, recommendation: string): QuestionOpti
 
 const VALID_AUTHORITIES = new Set(["upstream", "project_evidence", "agent_authority", "needs_user_input"]);
 
+/** 已答问题拼成文本，作为已确定事实带入澄清和评审。 */
+export function answeredHistory(requirementId: number): string {
+  const rows = db
+    .prepare(
+      "SELECT title, question, answer FROM questions WHERE requirement_id = ? AND status = 'answered' AND answer IS NOT NULL ORDER BY seq",
+    )
+    .all(requirementId) as { title: string; question: string; answer: string }[];
+  return rows.map((row) => `- ${row.title}：${row.answer}`).filter((item) => item.trim()).join("\n");
+}
+
 export async function startClarify(requirementId: number) {
   const row = getRequirement(requirementId);
   await requireBaselineForRequirement(requirementId);
@@ -171,37 +198,54 @@ export async function startClarify(requirementId: number) {
     throw new ApiError(400, executorMissing(executor.id));
   }
 
-  const prompt = clarifyPrompt(row, mapRulesFor(storePath(row.project_path)));
   const projectPath = storePath(row.project_path);
-  writeStepInput(projectPath, requirementId, "clarify", prompt);
-  const outputFile = join(requirementDir(projectPath, requirementId), "clarify-output.md");
+  const config = await effectiveConfig(row.project_id);
+  const agentTimeout = minutesFrom(config, "agentTimeoutMinutes") * 60 * 1000;
+  const supplements = supplementsText(requirementId);
+  const answered = answeredHistory(requirementId);
+  const mapRules = mapRulesFor(projectPath);
+
+  const buildPrompt = (mode: string) => {
+    const base = clarifyPrompt(row, mapRules, supplements, answered);
+    if (mode === "initial") return base;
+    return `${base}\n\n## 评审意见（请据此修改输出）\n${mode}`;
+  };
 
   db.prepare("UPDATE requirements SET clarify_state = ? WHERE id = ?").run("running", requirementId);
-
-  const result = await executor.run({ prompt, workspace: projectPath, outputFile });
-  writeStepOutput(projectPath, requirementId, "clarify", result.text || result.error || "");
-
-  if (!result.ok) {
-    db.prepare("UPDATE requirements SET clarify_state = ?, clarify_error = ? WHERE id = ?").run(
-      "failed",
-      result.error ?? "执行失败",
-      requirementId,
-    );
-    throw new ApiError(502, result.error ?? "澄清失败");
-  }
+  const outputFile = join(requirementDir(projectPath, requirementId), "clarify-output.md");
 
   let items: RawItem[];
   try {
-    const parsed = extractJson(result.text) as { items?: RawItem[] };
+    const loop = await runWithReview({
+      requirementId,
+      projectPath,
+      stage: "clarify",
+      workspace: projectPath,
+      mode: "plan",
+      timeoutMs: agentTimeout,
+      requirement: [row.title, row.prd ?? "", row.goal ?? "", row.recon_draft ?? ""].filter(Boolean).join("\n\n"),
+      supplements,
+      answered,
+      extra: "澄清输出必须是含 items 数组的合法 JSON。",
+      generate: async (mode) => {
+        const prompt = buildPrompt(mode);
+        if (mode === "initial") writeStepInput(projectPath, requirementId, "clarify", prompt);
+        const result = await executor.run({ prompt, workspace: projectPath, timeoutMs: agentTimeout, outputFile });
+        writeStepOutput(projectPath, requirementId, "clarify", result.text || result.error || "");
+        if (!result.ok) throw new ApiError(502, result.error ?? "澄清失败");
+        return result.text;
+      },
+    });
+    const parsed = extractJson(loop.text) as { items?: RawItem[] };
     items = Array.isArray(parsed.items) ? parsed.items : [];
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     db.prepare("UPDATE requirements SET clarify_state = ?, clarify_error = ? WHERE id = ?").run(
       "failed",
-      `解析失败：${message}`,
+      message,
       requirementId,
     );
-    throw new ApiError(502, `解析失败：${message}`);
+    throw error;
   }
 
   // 先清掉上一轮未回答的问题，保留已答的作为历史

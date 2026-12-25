@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, useEffect, useRef, useState, type ReactNode } from "react";
 import { ProjectFlow, type FlowConfig } from "./ProjectFlow";
 
 type Requirement = { id: number; title: string; status: string };
@@ -34,6 +34,8 @@ type RequirementDetail = {
   autoStep: string;
   autoMessage: string;
   stepRuns: StepRunItem[];
+  qualityReviews: QualityReviewItem[];
+  supplements: SupplementItem[];
   steps: string[];
 };
 
@@ -127,6 +129,150 @@ type EvidenceItem = {
 };
 
 type ExecutorOption = { id: string; label: string; installed: boolean };
+type ExecutorSettingsView = {
+  selected: string;
+  selectedModel: string;
+  reviewer: string;
+  reviewerModel: string;
+  executors: ExecutorOption[];
+};
+
+type QualityReviewItem = {
+  id: number;
+  stage: string;
+  round: number;
+  verdict: string;
+  summary: string;
+  issues: string[];
+  reviewer: string;
+  reviewerModel: string;
+  createdAt: string;
+};
+
+type SupplementItem = {
+  id: number;
+  content: string;
+  kind: string;
+  section: string;
+  createdAt: string;
+};
+
+/** 极简 Markdown 渲染：标题、列表、加粗、行内代码、代码块、段落。 */
+function renderInline(text: string, keyPrefix: string) {
+  const nodes: ReactNode[] = [];
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let index = 0;
+  while ((match = pattern.exec(text))) {
+    if (match.index > last) nodes.push(text.slice(last, match.index));
+    const token = match[0];
+    if (token.startsWith("**")) {
+      nodes.push(<strong key={`${keyPrefix}-b${index}`}>{token.slice(2, -2)}</strong>);
+    } else {
+      nodes.push(<code key={`${keyPrefix}-c${index}`}>{token.slice(1, -1)}</code>);
+    }
+    last = match.index + token.length;
+    index += 1;
+  }
+  if (last < text.length) nodes.push(text.slice(last));
+  return nodes;
+}
+
+function MarkdownView({ text }: { text: string }) {
+  const lines = text.split(/\r?\n/);
+  const blocks: ReactNode[] = [];
+  let list: string[] = [];
+  let ordered = false;
+  let code: string[] | null = null;
+
+  const flushList = () => {
+    if (list.length === 0) return;
+    const items = list.map((item, i) => <li key={`li-${i}`}>{renderInline(item, `li-${i}`)}</li>);
+    blocks.push(ordered ? <ol key={`ol-${blocks.length}`}>{items}</ol> : <ul key={`ul-${blocks.length}`}>{items}</ul>);
+    list = [];
+  };
+
+  for (const line of lines) {
+    if (line.trim().startsWith("```")) {
+      if (code === null) {
+        flushList();
+        code = [];
+      } else {
+        blocks.push(
+          <pre key={`pre-${blocks.length}`}>
+            <code>{code.join("\n")}</code>
+          </pre>,
+        );
+        code = null;
+      }
+      continue;
+    }
+    if (code !== null) {
+      code.push(line);
+      continue;
+    }
+    const heading = /^(#{1,4})\s+(.*)$/.exec(line);
+    if (heading) {
+      flushList();
+      const level = heading[1].length;
+      const content = renderInline(heading[2], `h-${blocks.length}`);
+      blocks.push(
+        level <= 2 ? (
+          <h2 key={`h-${blocks.length}`}>{content}</h2>
+        ) : (
+          <h3 key={`h-${blocks.length}`}>{content}</h3>
+        ),
+      );
+      continue;
+    }
+    const ul = /^\s*[-*]\s+(.*)$/.exec(line);
+    const ol = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+    if (ul || ol) {
+      if (list.length > 0 && ordered !== Boolean(ol)) flushList();
+      ordered = Boolean(ol);
+      list.push((ul ?? ol)![1]);
+      continue;
+    }
+    if (!line.trim()) {
+      flushList();
+      continue;
+    }
+    flushList();
+    blocks.push(<p key={`p-${blocks.length}`}>{renderInline(line, `p-${blocks.length}`)}</p>);
+  }
+  flushList();
+  if (code !== null) {
+    blocks.push(
+      <pre key={`pre-${blocks.length}`}>
+        <code>{code.join("\n")}</code>
+      </pre>,
+    );
+  }
+  return <div className="rdw-md">{blocks}</div>;
+}
+
+/** 去掉草稿里与顶部目标完全重复的「一句话目标 / 目标」章节。 */
+function stripDuplicateGoal(draft: string, goal: string): { text: string; stripped: boolean } {
+  const norm = (value: string) => value.replace(/[\s\p{P}]/gu, "");
+  const target = norm(goal);
+  if (!target) return { text: draft, stripped: false };
+  const sections = draft.split(/\r?\n(?=#{1,4}\s)/);
+  let stripped = false;
+  const kept = sections.filter((section) => {
+    const head = /^#{1,4}\s+(.*)$/.exec(section.split(/\r?\n/)[0] ?? "");
+    if (!head) return true;
+    const title = head[1].trim();
+    if (!(title.includes("一句话目标") || title === "目标")) return true;
+    const body = section.split(/\r?\n/).slice(1).join("\n");
+    if (norm(body) === target) {
+      stripped = true;
+      return false;
+    }
+    return true;
+  });
+  return { text: kept.join("\n"), stripped };
+}
 type ProjectConfigView = {
   id: number;
   name: string;
@@ -524,6 +670,14 @@ export function App() {
   const [deliveryNote, setDeliveryNote] = useState("");
   const [executors, setExecutors] = useState<ExecutorOption[]>([]);
   const [executorId, setExecutorId] = useState("cursor");
+  const [executorModel, setExecutorModel] = useState("");
+  const [reviewerId, setReviewerId] = useState("cursor");
+  const [reviewerModel, setReviewerModel] = useState("");
+  const [executorModalOpen, setExecutorModalOpen] = useState(false);
+  const [executorSaving, setExecutorSaving] = useState(false);
+  const [supplementKind, setSupplementKind] = useState<"background" | "correction" | "acceptance">("background");
+  const [supplementText, setSupplementText] = useState("");
+  const [supplementSaving, setSupplementSaving] = useState(false);
   const [updateSupported, setUpdateSupported] = useState(false);
   const [projectConfigView, setProjectConfigView] = useState<ProjectConfigView | null>(null);
   const [editingField, setEditingField] = useState("");
@@ -1009,9 +1163,12 @@ export function App() {
     fetch("/api/executors")
       .then(async (response) => {
         if (!response.ok) return;
-        const data = (await response.json()) as { selected: string; executors: ExecutorOption[] };
+        const data = (await response.json()) as ExecutorSettingsView;
         setExecutors(data.executors);
         setExecutorId(data.selected);
+        setExecutorModel(data.selectedModel ?? "");
+        setReviewerId(data.reviewer);
+        setReviewerModel(data.reviewerModel ?? "");
       })
       .catch(() => undefined);
 
@@ -1239,26 +1396,95 @@ export function App() {
   );
   const updateFailed = updateResult?.state === "error";
 
+  async function patchExecutors(body: Record<string, string>) {
+    const response = await fetch("/api/executors", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      setError(await readError(response));
+      return null;
+    }
+    const data = (await response.json()) as ExecutorSettingsView;
+    setExecutors(data.executors);
+    setExecutorId(data.selected);
+    setExecutorModel(data.selectedModel ?? "");
+    setReviewerId(data.reviewer);
+    setReviewerModel(data.reviewerModel ?? "");
+    return data;
+  }
+
   async function chooseExecutor(id: string) {
     const previous = executorId;
     setExecutorId(id);
     try {
-      const response = await fetch("/api/executors", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id }),
-      });
-      if (!response.ok) {
-        setExecutorId(previous);
-        setError(await readError(response));
-        return;
-      }
-      const data = (await response.json()) as { selected: string; executors: ExecutorOption[] };
-      setExecutors(data.executors);
-      setExecutorId(data.selected);
+      const data = await patchExecutors({ id });
+      if (!data) setExecutorId(previous);
     } catch {
       setExecutorId(previous);
       setError("网络错误，切换执行器失败。");
+    }
+  }
+
+  async function chooseReviewer(id: string) {
+    const previous = reviewerId;
+    setReviewerId(id);
+    try {
+      const data = await patchExecutors({ reviewer: id });
+      if (!data) setReviewerId(previous);
+    } catch {
+      setReviewerId(previous);
+      setError("网络错误，切换评审执行器失败。");
+    }
+  }
+
+  async function saveExecutorSettings() {
+    setExecutorSaving(true);
+    try {
+      const data = await patchExecutors({
+        id: executorId,
+        model: executorModel.trim(),
+        reviewer: reviewerId,
+        reviewerModel: reviewerModel.trim(),
+      });
+      if (data) {
+        setExecutorModalOpen(false);
+        showToast("已保存执行器与评审设置");
+      }
+    } catch {
+      setError("网络错误，保存设置失败。");
+    } finally {
+      setExecutorSaving(false);
+    }
+  }
+
+  async function submitSupplement() {
+    if (!detail || supplementSaving) return;
+    const content = supplementText.trim();
+    if (!content) return;
+    setSupplementSaving(true);
+    setError("");
+    try {
+      const response = await fetch(`/api/requirements/${detail.id}/supplements`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content, kind: supplementKind }),
+      });
+      if (!response.ok) {
+        setError(await readError(response));
+        return;
+      }
+      const updated = (await response.json()) as RequirementDetail;
+      setDetail(updated);
+      setSupplementText("");
+      setViewStep("摸底");
+      await fetchBoard();
+      showToast("已提交补充，正在重新摸底并重新评审");
+    } catch {
+      setError("网络错误，提交补充失败。");
+    } finally {
+      setSupplementSaving(false);
     }
   }
 
@@ -1598,6 +1824,16 @@ export function App() {
   const stepAggregates = aggregateRuns(detail?.stepRuns ?? []);
   const shownStep = viewStep || detail?.status || "";
 
+  // 各阶段最新评审通过记录
+  const passFor = (stage: string) =>
+    (detail?.qualityReviews ?? []).filter((item) => item.stage === stage && item.verdict === "pass").slice(-1)[0] ?? null;
+  const reconPass = passFor("recon");
+  const clarifyPass = passFor("clarify");
+  const specPass = passFor("spec");
+  const planPass = passFor("plan");
+  const strippedDraft = stripDuplicateGoal(detail?.reconDraft ?? "", detail?.goal ?? "");
+  const statusIndexAfterRecon = detail ? detail.steps.indexOf(detail.status) - detail.steps.indexOf("澄清") : -1;
+
   // 详情状态变化时自动跳到当前步骤
   useEffect(() => {
     if (detail?.status) setViewStep(detail.status);
@@ -1712,17 +1948,37 @@ export function App() {
 
         <div className="rdw-header-actions">
           {executors.length > 0 ? (
-            <label className="rdw-executor">
-              <span>执行器</span>
-              <select aria-label="执行器" value={executorId} onChange={(event) => void chooseExecutor(event.target.value)}>
-                {executors.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.label}
-                    {item.installed ? "" : "（未安装）"}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <>
+              <label className="rdw-executor">
+                <span>执行器</span>
+                <select aria-label="执行器" value={executorId} onChange={(event) => void chooseExecutor(event.target.value)}>
+                  {executors.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.label}
+                      {item.installed ? "" : "（未安装）"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="rdw-executor">
+                <span>评审</span>
+                <select aria-label="评审执行器" value={reviewerId} onChange={(event) => void chooseReviewer(event.target.value)}>
+                  {executors.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.label}
+                      {item.installed ? "" : "（未安装）"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="rdw-btn-secondary"
+                onClick={() => setExecutorModalOpen(true)}
+              >
+                模型设置
+              </button>
+            </>
           ) : null}
           <div className="rdw-theme-switch" role="group" aria-label="界面主题">
             <button
@@ -2271,7 +2527,14 @@ export function App() {
               ) : shownStep === "规格" ? (
                 <section className="rdw-doc" aria-label="需求规格说明书">
                   <div className="rdw-doc-section-head">
-                    <span>需求规格说明书{spec ? `（v${spec.revision}）` : ""}</span>
+                    <span>
+                      需求规格说明书{spec ? `（v${spec.revision}）` : ""}
+                      {specPass ? (
+                        <span className="rdw-review-pass" title={specPass.summary}>
+                          AI 评审通过 · 第 {specPass.round} 轮
+                        </span>
+                      ) : null}
+                    </span>
                     <span className="rdw-hint">只讲业务，不写技术实现</span>
                   </div>
                   {spec ? (
@@ -2294,7 +2557,14 @@ export function App() {
               ) : shownStep === "方案" ? (
                 <section className="rdw-doc" aria-label="技术方案">
                   <div className="rdw-doc-section-head">
-                    <span>技术方案{plan ? `（v${plan.revision}）` : ""}</span>
+                    <span>
+                      技术方案{plan ? `（v${plan.revision}）` : ""}
+                      {planPass ? (
+                        <span className="rdw-review-pass" title={planPass.summary}>
+                          AI 评审通过 · 第 {planPass.round} 轮
+                        </span>
+                      ) : null}
+                    </span>
                     <span className="rdw-hint">只写怎么实现，不重写规格</span>
                   </div>
                   {plan ? (
@@ -2317,7 +2587,14 @@ export function App() {
               ) : shownStep === "澄清" ? (
                 <section className="rdw-doc" aria-label="待回答问题">
                   <div className="rdw-doc-section-head">
-                    <span>需要你回答（{pendingCount} 条待答 / 共 {questions.length} 条）</span>
+                    <span>
+                      需要你回答（{pendingCount} 条待答 / 共 {questions.length} 条）
+                      {clarifyPass ? (
+                        <span className="rdw-review-pass" title={clarifyPass.summary}>
+                          AI 评审通过 · 第 {clarifyPass.round} 轮
+                        </span>
+                      ) : null}
+                    </span>
                     <span className="rdw-hint">点选项（带推荐）或点「其他」自己填写；全部答完后一次提交</span>
                   </div>
                   <div className="rdw-doc-actions">
@@ -2535,439 +2812,163 @@ export function App() {
                   shownStep={shownStep}
                 />
               ) : (
-                <>
-                  <section className="rdw-doc" aria-label={detail.prd ? "PRD 内容" : "目标内容"}>
-                    <div className="rdw-doc-section-head">
-                      <span>{detail.prd ? "原始 PRD" : "一句话目标"}</span>
-                    </div>
-                    <pre className="rdw-prd-content">
-                      {detail.prd || detail.goal || "这条需求还没有 PRD 或目标。"}
-                    </pre>
-                    <div className="rdw-doc-actions">
-                      <button
-                        type="button"
-                        className="rdw-btn-primary"
-                        disabled={reconRunning || detail.reconState === "running" || autoRunning}
-                        onClick={() => void runRecon(detail.id, detail.projectId)}
-                      >
-                        {reconRunning || detail.reconState === "running"
-                          ? "摸底中..."
-                          : detail.reconDraft
-                            ? "重新摸底"
-                            : "开始摸底"}
-                      </button>
-                      {detail.reconState === "running" ? (
-                        <span className="rdw-hint">正在读代码生成 PRD 草稿，通常需要 1 分钟。</span>
-                      ) : null}
-                      {detail.reconState === "failed" && detail.reconError ? (
-                        <span className="rdw-inline-error">摸底失败：{detail.reconError}</span>
-                      ) : null}
-                    </div>
-                  </section>
-                  {detail.reconDraft ? (
-                    <section className="rdw-doc" aria-label="PRD 草稿">
-                      <div className="rdw-doc-section-head">
-                        <span>PRD 草稿</span>
-                        <span className="rdw-hint">由摸底读代码生成</span>
-                      </div>
-                      <pre className="rdw-prd-content">{detail.reconDraft}</pre>
-                    </section>
-                  ) : null}
-                </>
-              )}
-              {activeTab === "spec" ? (
-                <section className="rdw-doc" aria-label="需求规格说明书">
-                  <div className="rdw-doc-section-head">
-                    <span>需求规格说明书{spec ? `（v${spec.revision}）` : ""}</span>
-                    <span className="rdw-hint">只讲业务，不写技术实现</span>
-                  </div>
-                  {spec ? (
-                    <pre className="rdw-prd-content">{spec.content}</pre>
-                  ) : (
-                    <div className="rdw-hint">
-                      还没有规格。答完澄清问题后点「生成规格」。
-                    </div>
-                  )}
-                </section>
-              ) : activeTab === "plan" ? (
-                <section className="rdw-doc" aria-label="技术方案">
-                  <div className="rdw-doc-section-head">
-                    <span>技术方案{plan ? `（v${plan.revision}）` : ""}</span>
-                    <span className="rdw-hint">只写怎么实现，不重写规格</span>
-                  </div>
-                  {plan ? (
-                    <pre className="rdw-prd-content">{plan.content}</pre>
-                  ) : (
-                    <div className="rdw-hint">还没有方案。规格生成后点「生成方案」。</div>
-                  )}
-                </section>
-              ) : activeTab === "review" ? (
-                <section className="rdw-doc" aria-label="检查规格和方案">
-                  <div className="rdw-doc-section-head">
-                    <span>检查</span>
-                    <span className="rdw-hint">看完再决定。通过之后才进入开发，现在不会改代码。</span>
-                  </div>
-                  {!spec || !plan ? (
-                    <div className="rdw-hint">先生成规格和方案，才能检查。</div>
-                  ) : (
-                    <>
-                      <div className="rdw-doc-section-head">
-                        <span>规格 v{spec.revision}</span>
-                      </div>
-                      <pre className="rdw-prd-content">{spec.content}</pre>
-                      <div className="rdw-doc-section-head">
-                        <span>方案 v{plan.revision}</span>
-                      </div>
-                      <pre className="rdw-prd-content">{plan.content}</pre>
-                      <label className="rdw-qmeta">
-                        <span className="rdw-qmeta-label">备注</span>
-                        <textarea
-                          className="rdw-textarea"
-                          value={reviewNote}
-                          onChange={(event) => setReviewNote(event.target.value)}
-                          placeholder="打回时写下原因。通过可以不写。"
-                        />
-                      </label>
-                      <div className="rdw-doc-actions">
-                        <button
-                          type="button"
-                          className="rdw-btn-primary"
-                          disabled={reviewRunning}
-                          onClick={() => void submitReview(detail.id, "pass", detail.projectId)}
-                        >
-                          通过检查
-                        </button>
-                        <button
-                          type="button"
-                          className="rdw-btn-secondary"
-                          disabled={reviewRunning}
-                          onClick={() => void submitReview(detail.id, "reject_spec", detail.projectId)}
-                        >
-                          打回规格
-                        </button>
-                        <button
-                          type="button"
-                          className="rdw-btn-secondary"
-                          disabled={reviewRunning}
-                          onClick={() => void submitReview(detail.id, "reject_plan", detail.projectId)}
-                        >
-                          打回方案
-                        </button>
-                      </div>
-                    </>
-                  )}
-                  {reviews.length > 0 ? (
-                    <div className="rdw-qlist">
-                      {reviews.map((item) => (
-                        <article key={item.id} className="rdw-qcard">
-                          <div className="rdw-qhead">
-                            <span className="rdw-qtitle">
-                              {item.result === "pass" ? "通过" : item.result === "reject_spec" ? "打回规格" : "打回方案"}
-                            </span>
-                            <span className="rdw-hint">{item.createdAt}</span>
-                          </div>
-                          {item.note ? <div className="rdw-qbody">{item.note}</div> : null}
-                        </article>
-                      ))}
-                    </div>
-                  ) : null}
-                </section>
-              ) : activeTab === "evidence" ? (
-                <section className="rdw-doc" aria-label="交付与真机验证证据">
-                  <div className="rdw-doc-section-head">
-                    <span>交付与证据</span>
-                    <span className="rdw-hint">推送、合入、部署、真机验证和归档都在这里操作</span>
-                  </div>
-                  <div className="rdw-doc-actions">
-                    <button
-                      type="button"
-                      className="rdw-btn-secondary"
-                      disabled={deliveryRunning || detail.status !== "推送"}
-                      onClick={() => void runDeliveryAction(detail.id, "push", null, "feature 分支已推送", detail.projectId)}
-                    >
-                      推送 feature
-                    </button>
-                    <button
-                      type="button"
-                      className="rdw-btn-secondary"
-                      disabled={deliveryRunning || detail.status !== "等待合入"}
-                      onClick={() => void runDeliveryAction(detail.id, "merge", {}, "已合入验证分支", detail.projectId)}
-                    >
-                      确认合入验证分支
-                    </button>
-                    <button
-                      type="button"
-                      className="rdw-btn-secondary"
-                      disabled={deliveryRunning || detail.status !== "部署"}
-                      onClick={() =>
-                        void runDeliveryAction(detail.id, "deploy", { deployed: true, note: deliveryNote }, "已确认部署，进入真机验证", detail.projectId)
-                      }
-                    >
-                      确认已部署
-                    </button>
-                    <button
-                      type="button"
-                      className="rdw-btn-primary"
-                      disabled={deliveryRunning || detail.status !== "真机验证"}
-                      onClick={() => void runDeliveryAction(detail.id, "complete", null, "需求已完成", detail.projectId)}
-                    >
-                      完成需求
-                    </button>
-                    <button
-                      type="button"
-                      className="rdw-btn-secondary"
-                      disabled={deliveryRunning || !["部署", "真机验证"].includes(detail.status)}
-                      onClick={() =>
-                        void runDeliveryAction(detail.id, "reopen", { note: deliveryNote }, "已退回开发", detail.projectId)
-                      }
-                    >
-                      退回开发
-                    </button>
-                    <button
-                      type="button"
-                      className="rdw-btn-secondary"
-                      disabled={deliveryRunning || detail.status !== "完成"}
-                      onClick={() => void runDeliveryAction(detail.id, "archive", null, "已归档并清理工作目录与过程文件", detail.projectId)}
-                    >
-                      归档并清理
-                    </button>
-                  </div>
-                  <label className="rdw-qmeta">
-                    <span className="rdw-qmeta-label">部署 / 退回说明</span>
-                    <input
-                      className="rdw-input"
-                      value={deliveryNote}
-                      onChange={(event) => setDeliveryNote(event.target.value)}
-                      placeholder="确认部署或退回开发时可填写说明（退回必填）"
-                    />
-                  </label>
-                  <div className="rdw-doc-section-head">
-                    <span>记录真机验证证据</span>
-                  </div>
-                  <div className="rdw-qlist">
-                    <input
-                      className="rdw-input"
-                      value={evidenceTitle}
-                      onChange={(event) => setEvidenceTitle(event.target.value)}
-                      placeholder="验收项标题，例如：AC-1 详情页展示草稿"
-                    />
-                    <select
-                      className="rdw-input"
-                      value={evidenceResult}
-                      onChange={(event) => setEvidenceResult(event.target.value as "pass" | "fail" | "manual")}
-                    >
-                      <option value="pass">通过</option>
-                      <option value="manual">人工确认</option>
-                      <option value="fail">失败</option>
-                    </select>
-                    <textarea
-                      className="rdw-textarea"
-                      value={evidenceDetail}
-                      onChange={(event) => setEvidenceDetail(event.target.value)}
-                      placeholder="实际观察结果、接口返回或截图路径"
-                    />
-                    <div>
-                      <button
-                        type="button"
-                        className="rdw-btn-secondary"
-                        disabled={deliveryRunning}
-                        onClick={() => void submitEvidence(detail.id, detail.projectId)}
-                      >
-                        添加证据
-                      </button>
-                    </div>
-                  </div>
-                  {evidences.length === 0 ? (
-                    <div className="rdw-hint">还没有部署或真机验证证据。</div>
-                  ) : (
-                    <div className="rdw-qlist">
-                      {evidences.map((item) => (
-                        <article key={item.id} className="rdw-qcard">
-                          <div className="rdw-qhead">
-                            <span className="rdw-qtitle">
-                              [{item.kind === "deploy" ? "部署" : "真机"}] {item.title}
-                            </span>
-                            <span className="rdw-hint">
-                              {item.result === "pass" ? "通过" : item.result === "manual" ? "人工确认" : "失败"} · {item.createdAt}
-                            </span>
-                          </div>
-                          {item.detail ? <div className="rdw-qbody">{item.detail}</div> : null}
-                        </article>
-                      ))}
-                    </div>
-                  )}
-                </section>
-              ) : activeTab === "questions" ? (
-                <section className="rdw-doc" aria-label="待回答问题">
-                  <div className="rdw-doc-section-head">
-                    <span>需要你回答（{pendingCount} 条待答 / 共 {questions.length} 条）</span>
-                    <span className="rdw-hint">点选项（带推荐）或点「其他」自己填写；全部答完后一次提交</span>
-                  </div>
-                  {questions.length === 0 ? (
-                    <div className="rdw-hint">还没有问题。先摸底，再点「开始澄清」。</div>
-                  ) : (
-                    <>
-                      <div className="rdw-qlist">
-                        {questions.map((item) => {
-                          const options = optionsFor(item);
-                          const chosen = pendingChoices[item.id];
-                          const saved = (item.answer ?? "").trim();
-                          // 没有显式选择时，用已保存的答案回填（不预填 recommendation）
-                          const activeChoice =
-                            chosen ?? (saved && !options.some((option) => option.text === saved) ? "__other__" : saved);
-                          const isOther = activeChoice === "__other__";
-                          return (
-                            <article key={item.id} className={`rdw-qcard${item.status === "answered" ? " rdw-qcard-done" : ""}`}>
-                              <div className="rdw-qhead">
-                                <span className="rdw-qseq">Q{item.seq}</span>
-                                <span className="rdw-qtitle">{item.title}</span>
-                                {item.status === "answered" ? <span className="rdw-qdone">已答</span> : null}
-                              </div>
-                              <div className="rdw-qbody">{item.question}</div>
-                              {item.why ? (
-                                <div className="rdw-qmeta">
-                                  <span className="rdw-qmeta-label">为什么问</span>
-                                  {item.why}
-                                </div>
-                              ) : null}
-
-                              <div className="rdw-options">
-                                {options.map((option) => {
-                                  const selected = activeChoice === option.text;
-                                  return (
-                                    <button
-                                      key={option.text}
-                                      type="button"
-                                      className={`rdw-option${selected ? " rdw-option-selected" : ""}`}
-                                      aria-pressed={selected}
-                                      onClick={() => {
-                                        setPendingChoices((prev) => ({ ...prev, [item.id]: option.text }));
-                                        setOtherTexts((prev) => ({ ...prev, [item.id]: "" }));
-                                      }}
-                                    >
-                                      <span className="rdw-option-radio" aria-hidden="true">
-                                        {selected ? <span className="rdw-option-dot" /> : null}
-                                      </span>
-                                      <span className="rdw-option-text">
-                                        <span className="rdw-option-main">
-                                          {option.text}
-                                          {option.recommended ? <span className="rdw-option-tag">推荐</span> : null}
-                                        </span>
-                                        {option.sub ? <span className="rdw-option-sub">{option.sub}</span> : null}
-                                      </span>
-                                    </button>
-                                  );
-                                })}
-                                <button
-                                  type="button"
-                                  className={`rdw-option${isOther ? " rdw-option-selected" : ""}`}
-                                  aria-pressed={isOther}
-                                  onClick={() => setPendingChoices((prev) => ({ ...prev, [item.id]: "__other__" }))}
-                                >
-                                  <span className="rdw-option-radio" aria-hidden="true">
-                                    {isOther ? <span className="rdw-option-dot" /> : null}
-                                  </span>
-                                  <span className="rdw-option-text">
-                                    <span className="rdw-option-main">其他（自己填写）</span>
-                                    <span className="rdw-option-sub">上面都不合适时点这里，自己写</span>
-                                  </span>
-                                </button>
-                              </div>
-
-                              {isOther ? (
-                                <textarea
-                                  className="rdw-textarea rdw-qanswer"
-                                  rows={3}
-                                  value={otherTexts[item.id] ?? (chosen === "__other__" ? "" : saved)}
-                                  onChange={(event) =>
-                                    setOtherTexts((prev) => ({ ...prev, [item.id]: event.target.value }))
-                                  }
-                                  placeholder="填写你自己的回答…"
-                                />
-                              ) : null}
-                            </article>
-                          );
-                        })}
-                      </div>
-
-                      <div className="rdw-qbulk">
-                        <button
-                          type="button"
-                          className="rdw-btn-primary"
-                          disabled={autoRunning}
-                          onClick={() => void submitAllAnswers()}
-                        >
-                          提交全部回答
-                        </button>
-                        <span className="rdw-qbulk-hint">
-                          {pendingCount > 0
-                            ? `还有 ${pendingCount} 个问题未回答；提交后系统会自动继续。`
-                            : "已提交的回答可以修改后重新提交。"}
+                <div className="rdw-recon-layout">
+                  <div className="rdw-recon-main">
+                    <section className="rdw-recon-card" aria-label="摸底结果">
+                      <div className="rdw-recon-head">
+                        <span className="rdw-recon-title">摸底结果</span>
+                        <span className="rdw-recon-status">
+                          {detail.reconDraft
+                            ? "已生成 PRD 草稿 · 由摸底读代码生成"
+                            : detail.reconState === "running"
+                              ? "正在读代码生成 PRD 草稿，通常需要 1 分钟"
+                              : "还没有 PRD 草稿"}
                         </span>
+                        {reconPass ? (
+                          <span className="rdw-review-pass" title={reconPass.summary}>
+                            AI 评审通过 · 第 {reconPass.round} 轮
+                          </span>
+                        ) : null}
                       </div>
-                    </>
-                  )}
-                </section>
-              ) : activeTab === "decisions" ? (
-                <section className="rdw-doc" aria-label="系统自决项">
-                  <div className="rdw-doc-section-head">
-                    <span>系统自己定的（{decisions.length} 条）</span>
-                    <span className="rdw-hint">有异议就在问答里提出来</span>
-                  </div>
-                  {decisions.length === 0 ? (
-                    <div className="rdw-hint">还没有自决项。</div>
-                  ) : (
-                    <div className="rdw-qlist">
-                      {decisions.map((item) => (
-                        <article key={item.id} className="rdw-qcard">
-                          <div className="rdw-qhead">
-                            <span className={`rdw-authority rdw-authority-${item.authority}`}>
-                              {item.authority === "project_evidence" ? "代码可确定" : item.authority === "upstream" ? "上游已定" : "技术选择"}
-                            </span>
-                            <span className="rdw-qtitle">{item.title}</span>
+
+                      <div className="rdw-recon-goal">
+                        <div className="rdw-recon-goal-label">{detail.prd ? "原始 PRD" : "一句话目标"}</div>
+                        <div className="rdw-recon-goal-text">
+                          {detail.prd || detail.goal || "这条需求还没有 PRD 或目标。"}
+                        </div>
+                      </div>
+
+                      <div className="rdw-recon-draft">
+                        {detail.reconDraft ? (
+                          <>
+                            <MarkdownView text={strippedDraft.text} />
+                            {strippedDraft.stripped ? (
+                              <div className="rdw-recon-merged">
+                                草稿里重复的『一句话目标』已合并到上方，不再重复展示
+                              </div>
+                            ) : null}
+                          </>
+                        ) : detail.reconState === "failed" && detail.reconError ? (
+                          <div className="rdw-inline-error">摸底失败：{detail.reconError}</div>
+                        ) : (
+                          <div className="rdw-hint">
+                            点『开始摸底』后，系统会读代码生成 PRD 草稿，并自动进入评审和澄清
                           </div>
-                          <div className="rdw-qbody">{item.decision}</div>
-                          <div className="rdw-qmeta">
-                            <span className="rdw-qmeta-label">依据</span>
-                            {item.reason}
-                          </div>
-                          {item.source ? (
-                            <div className="rdw-qmeta">
-                              <span className="rdw-qmeta-label">出处</span>
-                              <code>{item.source}</code>
-                            </div>
+                        )}
+                      </div>
+
+                      <div className="rdw-recon-foot">
+                        <span className="rdw-recon-hint">
+                          {detail.reconDraft
+                            ? pendingCount > 0
+                              ? `已自动进入澄清：还有 ${pendingCount} 个澄清问题需要你回答`
+                              : statusIndexAfterRecon > -1
+                                ? "PRD 草稿已生成；后续阶段已由系统自动推进"
+                                : "PRD 草稿已生成，系统会继续自动澄清并往前推进"
+                            : detail.reconState === "running"
+                              ? "正在读代码生成 PRD 草稿，通常需要 1 分钟"
+                              : "点『开始摸底』后，系统会读代码生成 PRD 草稿，并自动进入评审和澄清"}
+                        </span>
+                        <div className="rdw-recon-actions">
+                          <button
+                            type="button"
+                            className="rdw-btn-secondary"
+                            disabled={reconRunning || detail.reconState === "running" || autoRunning}
+                            onClick={() => void runRecon(detail.id, detail.projectId)}
+                          >
+                            {reconRunning || detail.reconState === "running"
+                              ? "摸底中..."
+                              : detail.reconDraft
+                                ? "重新摸底"
+                                : "开始摸底"}
+                          </button>
+                          {detail.reconDraft && pendingCount > 0 ? (
+                            <button
+                              type="button"
+                              className="rdw-btn-primary"
+                              onClick={() => setViewStep("澄清")}
+                            >
+                              查看澄清问题 →
+                            </button>
                           ) : null}
-                        </article>
+                        </div>
+                      </div>
+                    </section>
+                  </div>
+
+                  <aside className="rdw-recon-side" aria-label="补充信息">
+                    <div className="rdw-recon-side-head">
+                      <span className="rdw-recon-side-title">补充信息</span>
+                      <span className="rdw-recon-count">{detail.supplements.length}</span>
+                    </div>
+                    <div className="rdw-recon-side-desc">
+                      发现摸底说的不对、或还有背景要交代？补充后 AI 会以原始需求 + 上一版草稿 + 补充为输入重新摸底，并重新评审、重新澄清，再自动继续。
+                    </div>
+
+                    {detail.supplements.length === 0 ? (
+                      <div className="rdw-hint">还没有补充</div>
+                    ) : (
+                      <div className="rdw-supp-list">
+                        {detail.supplements
+                          .slice()
+                          .reverse()
+                          .map((item) => (
+                            <div key={item.id} className="rdw-supp-card">
+                              <div className="rdw-supp-head">
+                                <span className="rdw-supp-kind">
+                                  {item.kind === "correction"
+                                    ? "纠正不准确的地方"
+                                    : item.kind === "acceptance"
+                                      ? "补充验收要求"
+                                      : "补充业务背景"}
+                                </span>
+                                <span className="rdw-supp-time">{item.createdAt.slice(5, 16)}</span>
+                              </div>
+                              <div className="rdw-supp-body">{item.content}</div>
+                              <div className="rdw-supp-included">已纳入</div>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+
+                    <div className="rdw-supp-kinds">
+                      {([
+                        ["background", "补充业务背景"],
+                        ["correction", "纠正不准确的地方"],
+                        ["acceptance", "补充验收要求"],
+                      ] as const).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          className="rdw-seg-btn"
+                          aria-pressed={supplementKind === key}
+                          onClick={() => setSupplementKind(key)}
+                        >
+                          {label}
+                        </button>
                       ))}
                     </div>
-                  )}
-                </section>
-              ) : (
-                <>
-                  {detail.reconDraft ? (
-                    <section className="rdw-doc" aria-label="PRD 草稿">
-                      <div className="rdw-doc-section-head">
-                        <span>PRD 草稿</span>
-                        <span className="rdw-hint">由摸底读代码生成</span>
-                      </div>
-                      <pre className="rdw-prd-content">{detail.reconDraft}</pre>
-                    </section>
-                  ) : null}
 
-                  <section className="rdw-doc" aria-label={detail.prd ? "PRD 内容" : "目标内容"}>
-                    <div className="rdw-doc-section-head">
-                      <span>{detail.prd ? "原始 PRD" : "一句话目标"}</span>
-                    </div>
-                    <pre className="rdw-prd-content">
-                      {detail.prd || detail.goal || "这条需求还没有 PRD 或目标。"}
-                    </pre>
-                    {!detail.prd && detail.goal && !detail.reconDraft ? (
-                      <div className="rdw-hint rdw-doc-hint">
-                        下一步：点「开始摸底」，系统会读代码生成 PRD 草稿。
-                      </div>
+                    <textarea
+                      className="rdw-textarea rdw-supp-input"
+                      value={supplementText}
+                      onChange={(event) => setSupplementText(event.target.value)}
+                      placeholder="继续补充你的业务背景、纠正或验收要求…"
+                    />
+
+                    <button
+                      type="button"
+                      className="rdw-btn-primary rdw-supp-submit"
+                      disabled={!supplementText.trim() || supplementSaving || autoRunning}
+                      onClick={() => void submitSupplement()}
+                    >
+                      {supplementSaving ? "提交中..." : "提交补充并重新摸底"}
+                    </button>
+                    {autoRunning ? (
+                      <div className="rdw-hint">正在自动执行，等当前步骤结束后可补充。</div>
                     ) : null}
-                  </section>
-                </>
+                  </aside>
+                </div>
               )}
             </div>
           ) : selectedProject ? (
@@ -3231,6 +3232,115 @@ export function App() {
           )}
         </main>
       </div>
+
+      {/* AI 执行器与评审设置 */}
+      {executorModalOpen ? (
+        <div
+          className="rdw-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="AI 执行器与评审设置"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setExecutorModalOpen(false);
+          }}
+        >
+          <div className="rdw-modal rdw-executor-modal">
+            <div className="rdw-modal-head">
+              <span className="rdw-modal-title">AI 执行器与评审设置</span>
+              <button
+                type="button"
+                className="rdw-icon-btn"
+                aria-label="关闭"
+                onClick={() => setExecutorModalOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="rdw-modal-body">
+              <div className="rdw-config-hint">
+                每个阶段由主执行器生成，由独立评审执行器/模型复核；不通过退回修改再评审。模型留空用默认。
+              </div>
+
+              <div className="rdw-field">
+                <label className="rdw-label" htmlFor="rdw-main-executor">
+                  主执行器
+                </label>
+                <select
+                  id="rdw-main-executor"
+                  className="rdw-select"
+                  value={executorId}
+                  onChange={(event) => setExecutorId(event.target.value)}
+                >
+                  {executors.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.label}
+                      {item.installed ? "" : "（未安装）"}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="rdw-field">
+                <label className="rdw-label" htmlFor="rdw-main-model">
+                  主模型
+                </label>
+                <input
+                  id="rdw-main-model"
+                  type="text"
+                  className="rdw-input"
+                  value={executorModel}
+                  onChange={(event) => setExecutorModel(event.target.value)}
+                  placeholder="可选，留空用该执行器默认模型"
+                />
+              </div>
+
+              <div className="rdw-field">
+                <label className="rdw-label" htmlFor="rdw-reviewer-executor">
+                  评审执行器
+                </label>
+                <select
+                  id="rdw-reviewer-executor"
+                  className="rdw-select"
+                  value={reviewerId}
+                  onChange={(event) => setReviewerId(event.target.value)}
+                >
+                  {executors.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.label}
+                      {item.installed ? "" : "（未安装）"}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="rdw-field">
+                <label className="rdw-label" htmlFor="rdw-reviewer-model">
+                  评审模型
+                </label>
+                <input
+                  id="rdw-reviewer-model"
+                  type="text"
+                  className="rdw-input"
+                  value={reviewerModel}
+                  onChange={(event) => setReviewerModel(event.target.value)}
+                  placeholder="可选，建议与主模型不同"
+                />
+              </div>
+            </div>
+            <div className="rdw-modal-foot">
+              <button type="button" className="rdw-btn-secondary" onClick={() => setExecutorModalOpen(false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="rdw-btn-primary"
+                disabled={executorSaving}
+                onClick={() => void saveExecutorSettings()}
+              >
+                {executorSaving ? "保存中..." : "保存"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {/* 耗时统计 */}
       {statsOpen ? (

@@ -159,3 +159,33 @@ db.exec(`
 `);
 
 db.exec("CREATE INDEX IF NOT EXISTS idx_step_runs_req ON step_runs(requirement_id, step)");
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS quality_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    requirement_id INTEGER NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL,
+    round INTEGER NOT NULL,
+    verdict TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    issues TEXT NOT NULL DEFAULT '[]',
+    reviewer TEXT NOT NULL,
+    reviewer_model TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )
+`);
+
+db.exec("CREATE INDEX IF NOT EXISTS idx_quality_reviews_req ON quality_reviews(requirement_id, stage)");
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS requirement_supplements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    requirement_id INTEGER NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+    content TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'background',
+    section TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )
+`);
+
+db.exec("CREATE INDEX IF NOT EXISTS idx_supplements_req ON requirement_supplements(requirement_id)");

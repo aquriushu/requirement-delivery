@@ -1,7 +1,9 @@
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { db } from "./db.ts";
+import { qualityReviews } from "./quality-review.ts";
 import { listStepRuns } from "./step-runs.ts";
+import { listSupplements } from "./supplements.ts";
 import { ApiError, parentPath, roots, storePath } from "./runtime.ts";
 
 export const STEPS = [
@@ -150,6 +152,8 @@ export function requirementDetail(id: number) {
     autoStep: row.auto_step ?? "",
     autoMessage: row.auto_message ?? "",
     stepRuns: listStepRuns(row.id),
+    qualityReviews: qualityReviews(row.id),
+    supplements: listSupplements(row.id),
     reconState: row.recon_state ?? "",
     reconDraft: row.recon_draft ?? "",
     reconError: row.recon_error ?? "",

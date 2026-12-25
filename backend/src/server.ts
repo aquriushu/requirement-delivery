@@ -24,7 +24,8 @@ import {
 import { projectConfig, saveProjectConfig } from "./project-config.ts";
 import { suggestCheckCommands } from "./check-suggestions.ts";
 import { assertProject, listStepRuns, projectStepStats } from "./step-runs.ts";
-import { executorStatus, setSelectedExecutor } from "./executor.ts";
+import { executorStatus, updateExecutorSettings } from "./executor.ts";
+import { addSupplement, listSupplements } from "./supplements.ts";
 import { startRecon } from "./recon.ts";
 import {
   DECISION_MODES,
@@ -162,14 +163,29 @@ app.get("/api/requirements/:id", async (request) => {
 app.get("/api/executors", async () => executorStatus());
 
 app.post("/api/executors", async (request) => {
-  const body = request.body as { id?: string };
-  if (!body?.id?.trim()) throw new ApiError(400, "请选择执行器");
+  const body = (request.body as
+    | { id?: string; model?: string; reviewer?: string; reviewerModel?: string }
+    | undefined) ?? {};
   try {
-    setSelectedExecutor(body.id);
+    updateExecutorSettings(body);
   } catch {
     throw new ApiError(400, "未知执行器");
   }
   return executorStatus();
+});
+
+app.get("/api/requirements/:id/supplements", async (request) => {
+  const id = Number((request.params as { id: string }).id);
+  return { supplements: listSupplements(id) };
+});
+
+app.post("/api/requirements/:id/supplements", async (request) => {
+  const id = Number((request.params as { id: string }).id);
+  const body = (request.body as { content?: string; kind?: string; section?: string } | undefined) ?? {};
+  addSupplement(id, body);
+  // 保存后重置流程并自动重新摸底
+  startAuto(id);
+  return requirementDetail(id);
 });
 
 app.post("/api/requirements/:id/recon", async (request) => {

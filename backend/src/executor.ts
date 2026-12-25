@@ -12,6 +12,8 @@ export type RunOptions = {
   timeoutMs?: number;
   /** 边跑边写入。进程中途被杀掉时，已经打出的原始输出还在。 */
   outputFile?: string;
+  /** 模型名，留空用该 CLI 的默认模型。 */
+  model?: string;
 };
 
 export type RunResult = {
@@ -123,7 +125,7 @@ const cursor: Executor = {
   id: "cursor",
   label: "Cursor",
   command: findCursorAgent,
-  run({ prompt, workspace, mode = "plan", timeoutMs = 60 * 60 * 1000, outputFile }) {
+  run({ prompt, workspace, mode = "plan", timeoutMs = 60 * 60 * 1000, outputFile, model }) {
     const command = findCursorAgent();
     if (!command) {
       return Promise.resolve({
@@ -136,6 +138,7 @@ const cursor: Executor = {
     if (mode === "write") args.push("--force");
     else args.push("--mode", mode);
     args.push("--trust", "--workspace", workspace);
+    if (model?.trim()) args.push("--model", model.trim());
     if (outputFile) {
       mkdirSync(dirname(outputFile), { recursive: true });
       writeFileSync(outputFile, "");
@@ -230,7 +233,7 @@ const omp: Executor = {
   id: "omp",
   label: "Oh My Pi",
   command: findOmp,
-  run({ prompt, workspace, mode = "plan", timeoutMs = 60 * 60 * 1000, outputFile }) {
+  run({ prompt, workspace, mode = "plan", timeoutMs = 60 * 60 * 1000, outputFile, model }) {
     const command = findOmp();
     if (!command) {
       return Promise.resolve({ ok: false, text: "", error: executorMissing("omp") });
@@ -238,6 +241,7 @@ const omp: Executor = {
     const args = ["-p", "--mode", "json", "--cwd", workspace];
     if (mode === "write") args.push("--auto-approve");
     else args.push("--no-tools", "--tools", "read,grep,glob");
+    if (model?.trim()) args.push("--model", model.trim());
     if (outputFile) {
       mkdirSync(dirname(outputFile), { recursive: true });
       writeFileSync(outputFile, "");
@@ -395,12 +399,13 @@ const claude: Executor = {
   id: "claude",
   label: "Claude Code",
   command: findClaude,
-  run({ prompt, workspace, mode = "plan", timeoutMs = 60 * 60 * 1000, outputFile }) {
+  run({ prompt, workspace, mode = "plan", timeoutMs = 60 * 60 * 1000, outputFile, model }) {
     const command = findClaude();
     if (!command) return Promise.resolve({ ok: false, text: "", error: executorMissing("claude") });
     const args = ["-p", "--output-format", "json"];
     if (mode === "write") args.push("--dangerously-skip-permissions");
     else args.push("--permission-mode", "plan");
+    if (model?.trim()) args.push("--model", model.trim());
     return runProcess(command, args, prompt, workspace, timeoutMs, outputFile, (stdout, stderr, code, signal, timedOut) => {
       const parsed = extractClaudeResult(stdout);
       if (timedOut) return { ok: false, text: parsed.text, error: "执行超时，已终止" };
@@ -420,10 +425,12 @@ const codex: Executor = {
   id: "codex",
   label: "Codex",
   command: findCodex,
-  run({ prompt, workspace, mode = "plan", timeoutMs = 60 * 60 * 1000, outputFile }) {
+  run({ prompt, workspace, mode = "plan", timeoutMs = 60 * 60 * 1000, outputFile, model }) {
     const command = findCodex();
     if (!command) return Promise.resolve({ ok: false, text: "", error: executorMissing("codex") });
-    const args = ["exec", "--json", "--cd", workspace, "--sandbox", mode === "write" ? "workspace-write" : "read-only", "-"];
+    const args = ["exec", "--json", "--cd", workspace, "--sandbox", mode === "write" ? "workspace-write" : "read-only"];
+    if (model?.trim()) args.push("--model", model.trim());
+    args.push("-");
     return runProcess(command, args, prompt, workspace, timeoutMs, outputFile, (stdout, stderr, code, signal, timedOut) => {
       const text = extractCodexResult(stdout);
       if (timedOut) return { ok: false, text, error: "执行超时，已终止" };
@@ -442,27 +449,88 @@ export function getExecutor(id: string): Executor {
   return found;
 }
 
+function readSetting(key: string): string {
+  const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string } | undefined;
+  return row?.value ?? "";
+}
+
+function writeSetting(key: string, value: string) {
+  db.prepare(
+    `INSERT INTO settings (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+  ).run(key, value);
+}
+
 function readSelectedId(): string {
-  const row = db.prepare("SELECT value FROM settings WHERE key = ?").get("executor") as { value: string } | undefined;
-  if (row && executors.some((item) => item.id === row.value)) return row.value;
+  const value = readSetting("executor");
+  if (value && executors.some((item) => item.id === value)) return value;
   return "cursor";
+}
+
+export type ExecutorSettings = {
+  selected: string;
+  selectedModel: string;
+  reviewer: string;
+  reviewerModel: string;
+};
+
+/** 评审执行器：默认挑一个已安装且不同于主执行器的；没有就回退主执行器。 */
+function readReviewerId(selected: string): string {
+  const value = readSetting("reviewerExecutor");
+  if (value && executors.some((item) => item.id === value)) return value;
+  const alternative = executors.find((item) => item.id !== selected && item.command() !== null);
+  return alternative?.id ?? selected;
+}
+
+export function executorSettings(): ExecutorSettings {
+  const selected = readSelectedId();
+  return {
+    selected,
+    selectedModel: readSetting("executorModel"),
+    reviewer: readReviewerId(selected),
+    reviewerModel: readSetting("reviewerModel"),
+  };
+}
+
+/** 部分更新；模型传空字符串表示使用默认模型。 */
+export function updateExecutorSettings(input: {
+  id?: string;
+  model?: string;
+  reviewer?: string;
+  reviewerModel?: string;
+}) {
+  const known = (value: string) => executors.some((item) => item.id === value);
+  if (input.id !== undefined) {
+    if (!known(input.id)) throw new Error(`未知执行器：${input.id}`);
+    writeSetting("executor", input.id);
+  }
+  if (input.model !== undefined) writeSetting("executorModel", input.model.trim());
+  if (input.reviewer !== undefined) {
+    if (!known(input.reviewer)) throw new Error(`未知执行器：${input.reviewer}`);
+    writeSetting("reviewerExecutor", input.reviewer);
+  }
+  if (input.reviewerModel !== undefined) writeSetting("reviewerModel", input.reviewerModel.trim());
+  return executorSettings();
 }
 
 export function setSelectedExecutor(id: string) {
   if (!executors.some((item) => item.id === id)) throw new Error(`未知执行器：${id}`);
-  db.prepare(
-    `INSERT INTO settings (key, value) VALUES ('executor', ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-  ).run(id);
+  writeSetting("executor", id);
 }
 
 export function defaultExecutor(): Executor {
   return getExecutor(readSelectedId());
 }
 
+/** 评审用执行器，和主执行器独立调用。 */
+export function reviewerExecutor(): Executor {
+  return getExecutor(readReviewerId(readSelectedId()));
+}
+
 export function executorStatus() {
+  const settings = executorSettings();
   return {
-    selected: readSelectedId(),
+    ...settings,
     executors: executors.map((item) => ({
       id: item.id,
       label: item.label,

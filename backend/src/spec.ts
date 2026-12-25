@@ -2,11 +2,15 @@ import { join } from "node:path";
 import { requirementDir, writeStepFile, writeStepInput, writeStepOutput } from "./artifacts.ts";
 import { db } from "./db.ts";
 import { blankWorkspace, defaultExecutor, executorMissing } from "./executor.ts";
-import { requireBaselineForRequirement } from "./project-config.ts";
+import { requireBaselineForRequirement, effectiveConfig, minutesFrom } from "./project-config.ts";
+import { runWithReview } from "./quality-review.ts";
+import { answeredHistory } from "./clarify.ts";
+import { supplementsText } from "./supplements.ts";
 import { ApiError, storePath } from "./runtime.ts";
 
 type RequirementRow = {
   id: number;
+  project_id: number;
   title: string;
   prd: string | null;
   goal: string | null;
@@ -18,7 +22,7 @@ type RequirementRow = {
 function getRequirement(id: number): RequirementRow {
   const row = db
     .prepare(
-      `SELECT r.id, r.title, r.prd, r.goal, r.recon_draft,
+      `SELECT r.id, r.project_id, r.title, r.prd, r.goal, r.recon_draft,
               p.path AS project_path, p.name AS project_name
        FROM requirements r JOIN projects p ON p.id = r.project_id
        WHERE r.id = ?`,
@@ -53,7 +57,12 @@ function allDecisions(requirementId: number) {
   }[];
 }
 
-function specPrompt(row: RequirementRow, questions: ReturnType<typeof answeredQuestions>, decisions: ReturnType<typeof allDecisions>) {
+function specPrompt(
+  row: RequirementRow,
+  questions: ReturnType<typeof answeredQuestions>,
+  decisions: ReturnType<typeof allDecisions>,
+  supplements: string,
+) {
   const parts = [
     "你是一个资深的需求分析师。现在把已有的全部信息整合成一份需求规格说明书（spec）。",
     "",
@@ -64,6 +73,7 @@ function specPrompt(row: RequirementRow, questions: ReturnType<typeof answeredQu
   if (row.prd?.trim()) parts.push("", "## 业务方给的原始 PRD", row.prd.trim());
   if (row.goal?.trim()) parts.push("", "## 业务方给的一句话目标", row.goal.trim());
   if (row.recon_draft?.trim()) parts.push("", "## 摸底草稿（读代码得出）", row.recon_draft.trim());
+  if (supplements.trim()) parts.push("", "## 业务方补充（最新优先，必须落实，冲突时以这里为准）", supplements.trim());
 
   if (questions.length > 0) {
     parts.push("", "## 已澄清的问答");
@@ -155,29 +165,51 @@ export async function generateSpec(requirementId: number) {
 
   const questions = answeredQuestions(requirementId);
   const decisions = allDecisions(requirementId);
-  const prompt = specPrompt(row, questions, decisions);
   const projectPath = storePath(row.project_path);
-  writeStepInput(projectPath, requirementId, "spec", prompt);
+  const config = await effectiveConfig(row.project_id);
+  const agentTimeout = minutesFrom(config, "agentTimeoutMinutes") * 60 * 1000;
+  const supplements = supplementsText(requirementId);
+  const answered = answeredHistory(requirementId);
   const outputFile = join(requirementDir(projectPath, requirementId), "spec-output.md");
 
-  const result = await executor.run({
-    prompt,
+  const buildPrompt = (mode: string) => {
+    const base = specPrompt(row, questions, decisions, supplements);
+    if (mode === "initial") return base;
+    return `${base}\n\n## 评审意见（请据此修改输出）\n${mode}`;
+  };
+
+  const loop = await runWithReview({
+    requirementId,
+    projectPath,
+    stage: "spec",
     workspace: blankWorkspace(),
     mode: "ask",
-    outputFile,
+    timeoutMs: agentTimeout,
+    requirement: [row.title, row.prd ?? "", row.goal ?? "", row.recon_draft ?? ""].filter(Boolean).join("\n\n"),
+    supplements,
+    answered,
+    extra: "规格必须包含五节：为什么做 / 这次改什么 / 业务规则 / 这次不改什么 / 怎么验收。",
+    generate: async (mode) => {
+      const prompt = buildPrompt(mode);
+      if (mode === "initial") writeStepInput(projectPath, requirementId, "spec", prompt);
+      const result = await executor.run({
+        prompt,
+        workspace: blankWorkspace(),
+        mode: "ask",
+        timeoutMs: agentTimeout,
+        outputFile,
+      });
+      writeStepOutput(projectPath, requirementId, "spec", result.text || result.error || "");
+      if (!result.ok) throw new ApiError(502, result.error ?? "生成规格失败");
+      const content = unwrap(result.text);
+      if (!isSpec(content)) {
+        throw new ApiError(502, "模型没有返回完整规格，缺少必有章节");
+      }
+      return content;
+    },
   });
-  writeStepOutput(projectPath, requirementId, "spec", result.text || result.error || "");
 
-  if (!result.ok) throw new ApiError(502, result.error ?? "生成规格失败");
-
-  const content = unwrap(result.text);
-  if (!isSpec(content)) {
-    throw new ApiError(
-      502,
-      "模型没有返回完整规格，原始输出已留在 .local 里，没有覆盖已有规格",
-    );
-  }
-
+  const content = loop.text;
   const revision = saveDocument(requirementId, "spec", content);
   db.prepare("UPDATE requirements SET status = ? WHERE id = ?").run("规格", requirementId);
   writeStepFile(projectPath, requirementId, "spec.md", content);

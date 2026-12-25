@@ -3,7 +3,10 @@ import { requirementDir, writeStepFile, writeStepInput, writeStepOutput } from "
 import { mapRulesFor } from "./codebase-map.ts";
 import { db } from "./db.ts";
 import { defaultExecutor, executorMissing } from "./executor.ts";
-import { requireBaselineForRequirement } from "./project-config.ts";
+import { requireBaselineForRequirement, minutesFrom } from "./project-config.ts";
+import { runWithReview } from "./quality-review.ts";
+import { answeredHistory } from "./clarify.ts";
+import { supplementsText } from "./supplements.ts";
 import { ApiError, storePath } from "./runtime.ts";
 import { latestDocument, unwrap } from "./spec.ts";
 
@@ -19,7 +22,7 @@ function projectPathOf(requirementId: number): string {
   return storePath(row.project_path);
 }
 
-function planPrompt(spec: string, mapRules: string): string {
+function planPrompt(spec: string, mapRules: string, supplements: string): string {
   const parts = [
     "你是一个资深的技术负责人。根据下面这一份需求规格，对照当前项目真实代码，写技术方案（plan）。",
     "",
@@ -27,6 +30,9 @@ function planPrompt(spec: string, mapRules: string): string {
     "不要把规格再抄一遍。规格里的背景、改什么、不改什么、验收原文，方案里都不要重复。",
   ];
   if (mapRules) parts.push("", mapRules);
+  if (supplements.trim()) {
+    parts.push("", "## 业务方补充（最新优先，方案必须与之一致）", supplements.trim());
+  }
   parts.push(
     "## 需求规格",
     spec.trim(),
@@ -73,33 +79,58 @@ export async function generatePlan(requirementId: number) {
   const spec = latestDocument(requirementId, "spec");
   if (!spec?.content.trim()) throw new ApiError(400, "还没有规格，不能写方案");
 
-  await requireBaselineForRequirement(requirementId);
+  const config = await requireBaselineForRequirement(requirementId);
 
   const executor = defaultExecutor();
   if (!executor.command()) {
     throw new ApiError(400, executorMissing(executor.id));
   }
 
-  const prompt = planPrompt(spec.content, mapRulesFor(projectPathOf(requirementId)));
   const projectPath = projectPathOf(requirementId);
-  writeStepInput(projectPath, requirementId, "plan", prompt);
+  const agentTimeout = minutesFrom(config, "agentTimeoutMinutes") * 60 * 1000;
+  const supplements = supplementsText(requirementId);
+  const answered = answeredHistory(requirementId);
   const outputFile = join(requirementDir(projectPath, requirementId), "plan-output.md");
+  const mapRules = mapRulesFor(projectPath);
 
-  const result = await executor.run({
-    prompt,
+  const buildPrompt = (mode: string) => {
+    const base = planPrompt(spec.content, mapRules, supplements);
+    if (mode === "initial") return base;
+    return `${base}\n\n## 评审意见（请据此修改输出）\n${mode}`;
+  };
+
+  const loop = await runWithReview({
+    requirementId,
+    projectPath,
+    stage: "plan",
     workspace: projectPath,
     mode: "plan",
-    outputFile,
+    timeoutMs: agentTimeout,
+    requirement: [spec.content].join("\n\n"),
+    supplements,
+    answered,
+    extra: "方案必须包含三节：改动清单 / 实施步骤 / 本地验证。",
+    generate: async (mode) => {
+      const prompt = buildPrompt(mode);
+      if (mode === "initial") writeStepInput(projectPath, requirementId, "plan", prompt);
+      const result = await executor.run({
+        prompt,
+        workspace: projectPath,
+        mode: "plan",
+        timeoutMs: agentTimeout,
+        outputFile,
+      });
+      writeStepOutput(projectPath, requirementId, "plan", result.text || result.error || "");
+      if (!result.ok) throw new ApiError(502, result.error ?? "生成方案失败");
+      const content = unwrap(result.text);
+      if (!isPlan(content)) {
+        throw new ApiError(502, "模型没有返回完整方案，缺少必有章节");
+      }
+      return content;
+    },
   });
-  writeStepOutput(projectPath, requirementId, "plan", result.text || result.error || "");
 
-  if (!result.ok) throw new ApiError(502, result.error ?? "生成方案失败");
-
-  const content = unwrap(result.text);
-  if (!isPlan(content)) {
-    throw new ApiError(502, "模型没有返回完整方案，原始输出已留在 .local 里，没有覆盖已有方案");
-  }
-
+  const content = loop.text;
   const revision = savePlan(requirementId, content);
   db.prepare("UPDATE requirements SET status = ? WHERE id = ?").run("方案", requirementId);
   writeStepFile(projectPath, requirementId, "plan.md", content);
