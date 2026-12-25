@@ -178,6 +178,7 @@ function reviewCriteria(stage: ReviewStage): string {
     return [
       "五节必须都有：为什么做 / 这次改什么 / 业务规则 / 这次不改什么 / 怎么验收。",
       "与原始需求、摸底草稿、已澄清问答、已确定事项、业务方补充一致，不引入未确认的新决定。",
+      "必须与已确定事项一致：不得矛盾、不得重复引入已确定事项之外的新决定、不得遗漏这些事项影响到的业务规则。",
       "不得出现类名、函数名、表结构、框架名。",
       "验收标准可测。业务方补充必须落实。",
     ].join("\n");
@@ -188,6 +189,7 @@ function reviewCriteria(stage: ReviewStage): string {
     "覆盖规格里的全部行为、规则、范围和验收。",
     "步骤可执行且唯一。本地验证能覆盖验收。",
     "影响业务结果的技术选择要用业务语言写清业务影响。业务方补充必须一致。",
+    "必须与已确定事项一致，不得矛盾。",
   ].join("\n");
 }
 
@@ -197,6 +199,7 @@ function reviewPrompt(input: {
   requirement: string;
   supplements: string;
   answered: string;
+  decisions?: string;
   extra?: string;
 }): string {
   return [
@@ -212,6 +215,7 @@ function reviewPrompt(input: {
     "## 已回答的澄清问答（作为已确定事实）",
     input.answered.trim() || "（无）",
     "",
+    input.decisions?.trim() ? `## 已确定事项（必须一致，不得矛盾或重复引入新决定）\n${input.decisions.trim()}\n` : "",
     input.extra ? `## 额外上下文\n${input.extra}\n` : "",
     "## 评审标准",
     reviewCriteria(input.stage),
@@ -229,7 +233,13 @@ function reviewPrompt(input: {
     .join("\n");
 }
 
-function revisePrompt(input: { stage: ReviewStage; draft: string; issues: string[]; extra?: string }): string {
+function revisePrompt(input: {
+  stage: ReviewStage;
+  draft: string;
+  issues: string[];
+  decisions?: string;
+  extra?: string;
+}): string {
   return [
     `你之前生成的「${STAGE_LABEL[input.stage]}」产物没有通过独立评审。`,
     "请根据下面的评审意见修改，只输出修改后的完整产物，不要解释。",
@@ -237,6 +247,7 @@ function revisePrompt(input: { stage: ReviewStage; draft: string; issues: string
     "## 评审意见",
     ...input.issues.map((item) => `- ${item}`),
     "",
+    input.decisions?.trim() ? `## 已确定事项（修改时必须遵守，不得矛盾）\n${input.decisions.trim()}\n` : "",
     input.extra ? `## 额外要求\n${input.extra}\n` : "",
     "## 当前产物",
     "```markdown",
@@ -244,6 +255,28 @@ function revisePrompt(input: { stage: ReviewStage; draft: string; issues: string
     "```",
   ]
     .filter(Boolean)
+    .join("\n");
+}
+
+/** 把 decisions 拼成评审和修改用的文本。 */
+export function decisionsText(requirementId: number): string {
+  const rows = db
+    .prepare(
+      "SELECT title, decision, reason, authority, source FROM decisions WHERE requirement_id = ? ORDER BY id",
+    )
+    .all(requirementId) as {
+    title: string;
+    decision: string;
+    reason: string;
+    authority: string;
+    source: string | null;
+  }[];
+  if (rows.length === 0) return "";
+  return rows
+    .map((row, index) => {
+      const source = row.source ? `（出处：${row.source}）` : "";
+      return `${index + 1}. ${row.title}：${row.decision}\n   依据：${row.reason}｜归属：${row.authority}${source}`;
+    })
     .join("\n");
 }
 
@@ -267,7 +300,11 @@ export async function runWithReview(input: {
   requirement: string;
   supplements: string;
   answered: string;
+  /** 已确定事项（decisions），规格/方案评审要能看到。 */
+  decisions?: string;
   extra?: string;
+  /** 格式校验：返回错误字符串表示不合格。 */
+  validate?: (draft: string) => string | null;
   generate: (prompt: string) => Promise<string>;
 }): Promise<ReviewLoopResult> {
   const main = defaultExecutor();
@@ -291,12 +328,44 @@ export async function runWithReview(input: {
   let lastIssues: string[] = [];
 
   for (let round = 1; round <= MAX_ROUNDS; round += 1) {
+    // 先做格式校验；不合格就记一条 format-check fail，直接进入修改步骤
+    const formatError = input.validate ? input.validate(draft) : null;
+    if (formatError) {
+      lastSummary = `格式校验未通过：${formatError}`;
+      lastIssues = [formatError];
+      saveReview({
+        requirementId: input.requirementId,
+        stage: input.stage,
+        round,
+        passed: false,
+        summary: lastSummary,
+        issues: lastIssues,
+        reviewer: "format-check",
+        reviewerModel: "",
+      });
+      trace(input.projectPath, input.requirementId, input.stage, round, "format-fail", formatError);
+
+      if (round === MAX_ROUNDS) break;
+      const fixPrompt = revisePrompt({
+        stage: input.stage,
+        draft,
+        issues: lastIssues,
+        decisions: input.decisions,
+        extra: input.extra,
+      });
+      trace(input.projectPath, input.requirementId, input.stage, round, "revise-input", fixPrompt);
+      draft = await input.generate(fixPrompt);
+      trace(input.projectPath, input.requirementId, input.stage, round, "revise-output", draft);
+      continue;
+    }
+
     const prompt = reviewPrompt({
       stage: input.stage,
       draft,
       requirement: input.requirement,
       supplements: input.supplements,
       answered: input.answered,
+      decisions: input.decisions,
       extra: input.extra,
     });
     trace(input.projectPath, input.requirementId, input.stage, round, "input", prompt);
@@ -341,7 +410,13 @@ export async function runWithReview(input: {
 
     if (round === MAX_ROUNDS) break;
 
-    const revise = revisePrompt({ stage: input.stage, draft, issues: verdict.issues, extra: input.extra });
+    const revise = revisePrompt({
+      stage: input.stage,
+      draft,
+      issues: verdict.issues,
+      decisions: input.decisions,
+      extra: input.extra,
+    });
     trace(input.projectPath, input.requirementId, input.stage, round, "revise-input", revise);
     draft = await input.generate(revise);
     trace(input.projectPath, input.requirementId, input.stage, round, "revise-output", draft);

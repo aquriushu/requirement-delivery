@@ -181,44 +181,35 @@ async function runOneStep(row: RequirementRow): Promise<StepResult> {
       }
       return { next: true };
     }
-    if (!hasDocument(row.id, "spec")) {
+    // 澄清已完成：规格/方案缺文档或缺评审通过就重新生成，两者都 pass 才自动进入开发
+    if (!hasDocument(row.id, "spec") || !latestPass(row.id, "spec")) {
       setAuto(row.id, "running", "spec", "自动执行中：生成规格");
       await timedStep(row.id, "规格", () => generateSpec(row.id));
       return { next: true };
     }
-    if (!hasDocument(row.id, "plan")) {
+    if (!hasDocument(row.id, "plan") || !latestPass(row.id, "plan")) {
       setAuto(row.id, "running", "plan", "自动执行中：生成方案");
       await timedStep(row.id, "方案", () => generatePlan(row.id));
       return { next: true };
     }
-    // 规格和方案都已存在：推进到方案状态，交给检查环节，不在澄清上空转
-    db.prepare("UPDATE requirements SET status = ? WHERE id = ?").run("方案", row.id);
-    return {
-      next: false,
-      state: "waiting",
-      step: "review",
-      message: "规格/方案已生成，请到检查页通过或打回",
-    };
+    autoApproveReview(row.id, latestPass(row.id, "spec")!.round, latestPass(row.id, "plan")!.round);
+    return { next: true };
   }
 
   if (status === "规格") {
-    if (!hasDocument(row.id, "spec")) {
+    if (!hasDocument(row.id, "spec") || !latestPass(row.id, "spec")) {
       setAuto(row.id, "running", "spec", "自动执行中：生成规格");
       await timedStep(row.id, "规格", () => generateSpec(row.id));
       return { next: true };
     }
-    if (!hasDocument(row.id, "plan")) {
+    if (!hasDocument(row.id, "plan") || !latestPass(row.id, "plan")) {
       setAuto(row.id, "running", "plan", "自动执行中：生成方案");
       await timedStep(row.id, "方案", () => generatePlan(row.id));
       return { next: true };
     }
-    // 规格和方案都在，停在检查环节等人
-    return {
-      next: false,
-      state: "waiting",
-      step: "review",
-      message: "规格/方案已打回，请处理后重新检查",
-    };
+    // 规格和方案都有最新评审通过：直接通过检查进入开发
+    autoApproveReview(row.id, latestPass(row.id, "spec")!.round, latestPass(row.id, "plan")!.round);
+    return { next: true };
   }
 
   if (status === "方案" || status === "检查") {
@@ -227,16 +218,20 @@ async function runOneStep(row: RequirementRow): Promise<StepResult> {
       await timedStep(row.id, "方案", () => generatePlan(row.id));
       return { next: true };
     }
-    // 规格和方案都要有最新评审通过，才自动通过检查进入开发
-    const specPass = latestPass(row.id, "spec");
-    const planPass = latestPass(row.id, "plan");
-    if (!specPass || !planPass) {
-      // 有文档但没评审通过（历史数据或被打回），重新生成并通过评审
+    // 规格缺评审通过：先重新生成规格，再紧接着生成方案（方案依赖规格）
+    if (!hasDocument(row.id, "spec") || !latestPass(row.id, "spec")) {
       setAuto(row.id, "running", "spec", "自动执行中：生成规格");
       await timedStep(row.id, "规格", () => generateSpec(row.id));
+      setAuto(row.id, "running", "plan", "自动执行中：生成方案");
+      await timedStep(row.id, "方案", () => generatePlan(row.id));
       return { next: true };
     }
-    autoApproveReview(row.id, specPass.round, planPass.round);
+    if (!latestPass(row.id, "plan")) {
+      setAuto(row.id, "running", "plan", "自动执行中：生成方案");
+      await timedStep(row.id, "方案", () => generatePlan(row.id));
+      return { next: true };
+    }
+    autoApproveReview(row.id, latestPass(row.id, "spec")!.round, latestPass(row.id, "plan")!.round);
     return { next: true };
   }
 

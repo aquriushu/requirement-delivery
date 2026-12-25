@@ -4,7 +4,7 @@ import { mapRulesFor } from "./codebase-map.ts";
 import { db } from "./db.ts";
 import { defaultExecutor, executorMissing } from "./executor.ts";
 import { requireBaselineForRequirement, minutesFrom } from "./project-config.ts";
-import { runWithReview } from "./quality-review.ts";
+import { runWithReview, decisionsText } from "./quality-review.ts";
 import { answeredHistory } from "./clarify.ts";
 import { supplementsText } from "./supplements.ts";
 import { ApiError, storePath } from "./runtime.ts";
@@ -109,7 +109,9 @@ export async function generatePlan(requirementId: number) {
     requirement: [spec.content].join("\n\n"),
     supplements,
     answered,
+    decisions: decisionsText(requirementId),
     extra: "方案必须包含三节：改动清单 / 实施步骤 / 本地验证。",
+    validate: (draft) => (isPlan(draft) ? null : "缺少必有章节（改动清单 / 实施步骤 / 本地验证）"),
     generate: async (mode) => {
       const prompt = buildPrompt(mode);
       if (mode === "initial") writeStepInput(projectPath, requirementId, "plan", prompt);
@@ -122,15 +124,15 @@ export async function generatePlan(requirementId: number) {
       });
       writeStepOutput(projectPath, requirementId, "plan", result.text || result.error || "");
       if (!result.ok) throw new ApiError(502, result.error ?? "生成方案失败");
-      const content = unwrap(result.text);
-      if (!isPlan(content)) {
-        throw new ApiError(502, "模型没有返回完整方案，缺少必有章节");
-      }
-      return content;
+      // 格式交给 validate 处理，不在这里抛 502
+      return unwrap(result.text);
     },
   });
 
   const content = loop.text;
+  if (!isPlan(content)) {
+    throw new ApiError(502, "方案缺少必有章节，未保存");
+  }
   const revision = savePlan(requirementId, content);
   db.prepare("UPDATE requirements SET status = ? WHERE id = ?").run("方案", requirementId);
   writeStepFile(projectPath, requirementId, "plan.md", content);

@@ -212,7 +212,7 @@ function MarkdownView({ text }: { text: string }) {
       code.push(line);
       continue;
     }
-    const heading = /^(#{1,4})\s+(.*)$/.exec(line);
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       flushList();
       const level = heading[1].length;
@@ -224,6 +224,13 @@ function MarkdownView({ text }: { text: string }) {
           <h3 key={`h-${blocks.length}`}>{content}</h3>
         ),
       );
+      continue;
+    }
+    // 单独一行的 **xxx** 也当章节标题
+    const boldLine = /^\*\*([^*]+)\*\*$/.exec(line.trim());
+    if (boldLine) {
+      flushList();
+      blocks.push(<h3 key={`h-${blocks.length}`}>{boldLine[1]}</h3>);
       continue;
     }
     const ul = /^\s*[-*]\s+(.*)$/.exec(line);
@@ -257,10 +264,13 @@ function stripDuplicateGoal(draft: string, goal: string): { text: string; stripp
   const norm = (value: string) => value.replace(/[\s\p{P}]/gu, "");
   const target = norm(goal);
   if (!target) return { text: draft, stripped: false };
-  const sections = draft.split(/\r?\n(?=#{1,4}\s)/);
+  const sections = draft.split(/\r?\n(?=#{1,6}\s|^\*\*[^*]+\*\*\s*$)/m);
   let stripped = false;
   const kept = sections.filter((section) => {
-    const head = /^#{1,4}\s+(.*)$/.exec(section.split(/\r?\n/)[0] ?? "");
+    const firstLine = section.split(/\r?\n/)[0] ?? "";
+    const hashHead = /^#{1,6}\s+(.*)$/.exec(firstLine);
+    const boldHead = /^\*\*([^*]+)\*\*$/.exec(firstLine.trim());
+    const head = hashHead ?? boldHead;
     if (!head) return true;
     const title = head[1].trim();
     if (!(title.includes("一句话目标") || title === "目标")) return true;

@@ -4,7 +4,7 @@ import { mapRulesFor } from "./codebase-map.ts";
 import { db } from "./db.ts";
 import { defaultExecutor, executorMissing } from "./executor.ts";
 import { requireBaselineForRequirement, effectiveConfig, minutesFrom } from "./project-config.ts";
-import { runWithReview } from "./quality-review.ts";
+import { runWithReview, decisionsText } from "./quality-review.ts";
 import { supplementsText } from "./supplements.ts";
 import { ApiError, storePath } from "./runtime.ts";
 
@@ -226,7 +226,17 @@ export async function startClarify(requirementId: number) {
       requirement: [row.title, row.prd ?? "", row.goal ?? "", row.recon_draft ?? ""].filter(Boolean).join("\n\n"),
       supplements,
       answered,
+      decisions: decisionsText(requirementId),
       extra: "澄清输出必须是含 items 数组的合法 JSON。",
+      validate: (draft) => {
+        try {
+          const parsed = extractJson(draft) as { items?: unknown };
+          if (!Array.isArray(parsed.items)) return "输出必须是含 items 数组的 JSON 对象";
+          return null;
+        } catch {
+          return "输出不是合法 JSON";
+        }
+      },
       generate: async (mode) => {
         const prompt = buildPrompt(mode);
         if (mode === "initial") writeStepInput(projectPath, requirementId, "clarify", prompt);
@@ -237,7 +247,10 @@ export async function startClarify(requirementId: number) {
       },
     });
     const parsed = extractJson(loop.text) as { items?: RawItem[] };
-    items = Array.isArray(parsed.items) ? parsed.items : [];
+    if (!Array.isArray(parsed.items)) {
+      throw new ApiError(502, "澄清输出不是含 items 数组的 JSON，未保存");
+    }
+    items = parsed.items;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     db.prepare("UPDATE requirements SET clarify_state = ?, clarify_error = ? WHERE id = ?").run(

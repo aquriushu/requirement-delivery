@@ -3,7 +3,7 @@ import { requirementDir, writeStepFile, writeStepInput, writeStepOutput } from "
 import { db } from "./db.ts";
 import { blankWorkspace, defaultExecutor, executorMissing } from "./executor.ts";
 import { requireBaselineForRequirement, effectiveConfig, minutesFrom } from "./project-config.ts";
-import { runWithReview } from "./quality-review.ts";
+import { runWithReview, decisionsText } from "./quality-review.ts";
 import { answeredHistory } from "./clarify.ts";
 import { supplementsText } from "./supplements.ts";
 import { ApiError, storePath } from "./runtime.ts";
@@ -188,7 +188,9 @@ export async function generateSpec(requirementId: number) {
     requirement: [row.title, row.prd ?? "", row.goal ?? "", row.recon_draft ?? ""].filter(Boolean).join("\n\n"),
     supplements,
     answered,
+    decisions: decisionsText(requirementId),
     extra: "规格必须包含五节：为什么做 / 这次改什么 / 业务规则 / 这次不改什么 / 怎么验收。",
+    validate: (draft) => (isSpec(draft) ? null : "缺少必有章节（为什么做 / 这次改什么 / 业务规则 / 这次不改什么 / 怎么验收）"),
     generate: async (mode) => {
       const prompt = buildPrompt(mode);
       if (mode === "initial") writeStepInput(projectPath, requirementId, "spec", prompt);
@@ -201,15 +203,15 @@ export async function generateSpec(requirementId: number) {
       });
       writeStepOutput(projectPath, requirementId, "spec", result.text || result.error || "");
       if (!result.ok) throw new ApiError(502, result.error ?? "生成规格失败");
-      const content = unwrap(result.text);
-      if (!isSpec(content)) {
-        throw new ApiError(502, "模型没有返回完整规格，缺少必有章节");
-      }
-      return content;
+      // 格式交给 validate 处理，不在这里抛 502
+      return unwrap(result.text);
     },
   });
 
   const content = loop.text;
+  if (!isSpec(content)) {
+    throw new ApiError(502, "规格缺少必有章节，未保存");
+  }
   const revision = saveDocument(requirementId, "spec", content);
   db.prepare("UPDATE requirements SET status = ? WHERE id = ?").run("规格", requirementId);
   writeStepFile(projectPath, requirementId, "spec.md", content);
